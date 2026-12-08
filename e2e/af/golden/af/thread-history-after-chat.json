@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:plain] oaf-golden",
+        "msg_id": "260be15f-b946-496d-a513-de86956f1d64",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "端到端链路畅通，测试正常。",
+        "msg_id": "523520fa-02d1-407b-9d84-1eb8494bfa35_cc38f08f6099449e8bc2847d4ba89642",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "端到端链路畅通，测试正常。"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "3423b4c7-7236-4af4-af4a-ef6ed777afb9"
+      }
+    ]
+  }
+}

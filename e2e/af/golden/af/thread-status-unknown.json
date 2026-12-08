@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "",
+    "state": "idle",
+    "stopping": false,
+    "reply_id": "",
+    "latest_event_seq": 0,
+    "pending_confirm": "",
+    "session_id": "oaf-golden-unknown"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "missing_user_id",
+    "message": "缺少 X-User-Id 请求头"
+  }
+}

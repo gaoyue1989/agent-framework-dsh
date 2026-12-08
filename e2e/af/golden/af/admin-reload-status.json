@@ -1,0 +1,36 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "registeredServers": [
+      {
+        "server": "cards",
+        "connected": true,
+        "tool_count": 5
+      },
+      {
+        "server": "approval",
+        "connected": true,
+        "tool_count": 5
+      },
+      {
+        "server": "order",
+        "connected": true,
+        "tool_count": 8
+      },
+      {
+        "server": "denied",
+        "connected": true,
+        "tool_count": 5
+      },
+      {
+        "server": "bench",
+        "connected": true,
+        "tool_count": 3
+      }
+    ],
+    "scope": "status"
+  }
+}

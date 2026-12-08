@@ -1,0 +1,69 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "name": "E2E Test Agent",
+    "slug": "agentmanager/e2e-agent",
+    "version": "1.0.0",
+    "description": "E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3）",
+    "skills": [],
+    "mcp": [
+      {
+        "tool_count": 3,
+        "has_ui": false,
+        "vendor": "bench",
+        "server": "bench",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:18082/mcp"
+      },
+      {
+        "tool_count": 5,
+        "has_ui": true,
+        "vendor": "approval",
+        "server": "approval",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8813"
+      },
+      {
+        "tool_count": 1,
+        "has_ui": false,
+        "vendor": "denied",
+        "server": "denied",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8813"
+      },
+      {
+        "tool_count": 1,
+        "has_ui": true,
+        "vendor": "cards",
+        "server": "cards",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8813"
+      },
+      {
+        "tool_count": 8,
+        "has_ui": false,
+        "vendor": "order",
+        "server": "order",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8814"
+      }
+    ],
+    "protocols": {
+      "a2ui": "v0.8",
+      "a2a": "1.0.0",
+      "oaf": "v0.8.0"
+    },
+    "agent_protocol": {
+      "hitl": false,
+      "task_store": "",
+      "enabled": false,
+      "streaming": false
+    },
+    "a2a_job": {
+      "enabled": false
+    }
+  }
+}

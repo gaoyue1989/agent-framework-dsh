@@ -1,0 +1,19 @@
+{
+  "name": "@oaf/oaf-contract",
+  "version": "0.1.0-m0",
+  "description": "OAF 对外契约纯函数（无 IO）：身份与会话键命名空间 / 错误信封 / 时间显示 / 子路径前缀——逐条对齐 AF 源码，供 oaf-server 与契约单测共用",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./identity": "./lib/identity.js",
+    "./errors": "./lib/errors.js",
+    "./time": "./lib/time.js",
+    "./external-url": "./lib/external-url.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib"
+  ],
+  "license": "MIT"
+}

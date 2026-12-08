@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "data": {
+        "type": "error",
+        "error": "message or fileIds is required",
+        "session_id": "4609eb32-66a6-43c0-80c7-2d23b83cb753"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": ""
+  },
+  "closed": true
+}

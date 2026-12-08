@@ -1,0 +1,11 @@
+{
+  "status": 404,
+  "headers": {
+    "content-type": "application/json",
+    "vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+  },
+  "body": {
+    "error": "not_found",
+    "message": "请求的资源不存在: agui/runs"
+  }
+}

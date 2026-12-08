@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": [
+    {
+      "name": "demo-skill",
+      "description": "E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）",
+      "displayName": "演示技能",
+      "version": "1.0.0",
+      "source": "local-dynamic",
+      "required": false,
+      "dynamic": true,
+      "declaredButMissing": false,
+      "enabled": true
+    }
+  ]
+}

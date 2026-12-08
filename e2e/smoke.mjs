@@ -18,7 +18,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const AF_E2E = process.env.AF_E2E_DIR ?? path.join(ROOT, '..', 'agent-framework', 'e2e');
+// 上游套件缺省取 e2e/af/sync.sh 的物化目录（钉版基线）；未物化时回落到旧的模块内布局
+const AF_E2E = process.env.AF_E2E_DIR
+  ?? [path.join(ROOT, '.af-e2e', 'agent-framework', 'e2e'), path.join(ROOT, '..', 'agent-framework', 'e2e')]
+    .find(p => existsSync(path.join(p, 'mock', 'llm-server.mjs')))
+  ?? path.join(ROOT, '..', 'agent-framework', 'e2e');
 
 const PORT = Number(process.env.SERVER_PORT ?? 18100);
 const MOCK_PORT = Number(process.env.MOCK_LLM_PORT ?? 18091);

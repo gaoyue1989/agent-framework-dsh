@@ -1,0 +1,358 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "internalCount": 5,
+    "sessionTools": {
+      "tools": [
+        "echo",
+        "get_current_time",
+        "mcp__approval__confirm_application",
+        "mcp__approval__create_application",
+        "mcp__approval__get_application",
+        "mcp__approval__show_application_form",
+        "mcp__approval__submit_application",
+        "mcp__bench__bench_echo",
+        "mcp__bench__check_oaf_package",
+        "mcp__bench__create_oaf_zip",
+        "mcp__denied__get_application",
+        "mcp__order__broken_render",
+        "mcp__order__empty_render",
+        "mcp__order__lookup_order",
+        "mcp__order__notify_warehouse",
+        "mcp__order__render_chart_png",
+        "mcp__order__render_confirm_card",
+        "mcp__order__render_two_part_card",
+        "mcp__order__submit_order",
+        "present_file",
+        "present_files",
+        "present_url"
+      ],
+      "hint": "Pass these names (bare) in chat/A2A 'tools'; MCP tools also accept full name mcp__{server}__{tool}. Built-in tools are always visible and not session-controllable (disable via package deniedTools).",
+      "count": 22
+    },
+    "mcpCount": 18,
+    "sdkInternal": [
+      {
+        "name": "edit_file",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "glob_files",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "grep_files",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "list_files",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "load_skill_through_path",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "memory_get",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "memory_save",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "memory_search",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "plan_enter",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "plan_exit",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "plan_write",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "propose_skill",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "read_file",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "session_history",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "session_list",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "session_search",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "skill_manage",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "wait_async_results",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "web_fetch",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "web_search",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      },
+      {
+        "name": "write_file",
+        "source": "sdk",
+        "category": "sdk",
+        "sessionControllable": false
+      }
+    ],
+    "tools": [
+      {
+        "name": "create_oaf_zip",
+        "fullName": "mcp__bench__create_oaf_zip",
+        "server": "bench",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "Assemble an OAF package and register it（mock：固定返回 packageId/download_url，download_url 指向本服务的 /packages/7/download 固定 zip 字节）"
+      },
+      {
+        "name": "check_oaf_package",
+        "fullName": "mcp__bench__check_oaf_package",
+        "server": "bench",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "Validate an OAF package AGENTS.md frontmatter（mock：固定返回 valid=true，e2e F12/U12 链路）"
+      },
+      {
+        "name": "bench_echo",
+        "fullName": "mcp__bench__bench_echo",
+        "server": "bench",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "回显输入文本（压测专用）"
+      },
+      {
+        "name": "get_application",
+        "fullName": "mcp__approval__get_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "查询申请单详情（含 stage 状态），参数 application_id。"
+      },
+      {
+        "name": "show_application_form",
+        "fullName": "mcp__approval__show_application_form",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "展示申请表单确认卡片（MCP App）。调用后用户会在界面上看到表单确认卡片，需在卡片上确认表单后流程才能继续。参数 application_id。",
+        "uiResourceUri": "ui://approval/application-form.html"
+      },
+      {
+        "name": "submit_application",
+        "fullName": "mcp__approval__submit_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "提交申请单进入人工审批。需先确认表单。参数 application_id。"
+      },
+      {
+        "name": "confirm_application",
+        "fullName": "mcp__approval__confirm_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。"
+      },
+      {
+        "name": "create_application",
+        "fullName": "mcp__approval__create_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "创建模型服务申请单，收集用户输入（申请标题 title、申请文本 description、文件链接列表 file_links）。返回 application_id。"
+      },
+      {
+        "name": "get_application",
+        "fullName": "mcp__denied__get_application",
+        "server": "denied",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "查询申请单详情（含 stage 状态），参数 application_id。"
+      },
+      {
+        "name": "confirm_application",
+        "fullName": "mcp__cards__confirm_application",
+        "server": "cards",
+        "category": "mcp",
+        "sessionControllable": false,
+        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。",
+        "uiResourceUri": "ui://approval/application-form.html",
+        "appOnly": true
+      },
+      {
+        "name": "notify_warehouse",
+        "fullName": "mcp__order__notify_warehouse",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "通知仓库核对订单库存。参数 order_id。"
+      },
+      {
+        "name": "submit_order",
+        "fullName": "mcp__order__submit_order",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "提交订单并把订单回执展示给用户。执行前需要用户授权。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "render_two_part_card",
+        "fullName": "mcp__order__render_two_part_card",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "把订单确认卡片分上下两部分展示给用户。调用后两部分内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "render_confirm_card",
+        "fullName": "mcp__order__render_confirm_card",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "把订单确认卡片展示给用户。调用后卡片内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "lookup_order",
+        "fullName": "mcp__order__lookup_order",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "查询订单物流状态。参数 order_id。"
+      },
+      {
+        "name": "render_chart_png",
+        "fullName": "mcp__order__render_chart_png",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "渲染订单金额占比图并直接展示给用户。调用后图片会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "broken_render",
+        "fullName": "mcp__order__broken_render",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "展示一张确认卡片（演示渲染服务故障）。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "empty_render",
+        "fullName": "mcp__order__empty_render",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "展示一张内容为空的确认卡片。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "echo",
+        "source": "builtin",
+        "category": "internal",
+        "declared": false,
+        "sessionControllable": true
+      },
+      {
+        "name": "get_current_time",
+        "source": "builtin",
+        "category": "internal",
+        "declared": false,
+        "sessionControllable": true
+      },
+      {
+        "name": "present_file",
+        "source": "builtin",
+        "category": "internal",
+        "declared": false,
+        "sessionControllable": true
+      },
+      {
+        "name": "present_files",
+        "source": "builtin",
+        "category": "internal",
+        "declared": false,
+        "sessionControllable": true
+      },
+      {
+        "name": "present_url",
+        "source": "builtin",
+        "category": "internal",
+        "declared": false,
+        "sessionControllable": true
+      }
+    ],
+    "sdkInternalCount": 21,
+    "totalCount": 23
+  }
+}

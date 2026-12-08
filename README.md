@@ -7,6 +7,10 @@
 >
 > 设计依据：[docs/design/deepseek-harness-plugin-runtime-design.md](https://github.com/gaoyue1989/agent-manager/blob/master/docs/design/deepseek-harness-plugin-runtime-design.md)
 > 当前状态：**M0 探针已完成并通过全部验收**（2026-10-02，三种形态 e2e 24/24 全绿 + release-agent 已切换 dsh），Java 运行时（agent-framework）不动、继续服役。
+>
+> **AF 对齐（进行中）**：在 `feat/af-parity` 分支上把对外接口对齐到上游 AF 钉版基线（`e2e/af/AF_BASELINE`），
+> 验收口径是上游 e2e 原样运行，实况见脚本生成的 [`e2e/af/PARITY.md`](e2e/af/PARITY.md)，跑法见下文「AF 对齐验收」。
+> 下文 M0 各节是 2026-10 的探针记录，其中的用例数与边界清单以 `PARITY.md` 为准。
 
 以 dsh（`@deepseek-ai/dsh`，**精确锁版 `0.2.0-rc.2`**）微内核为底座，用 TypeScript/Node 插件重建
 agent-framework（下称 AF）的对外功能契约。**平台（backend/frontend/K8s）零改动**——发布的是
@@ -84,25 +88,28 @@ make run                     # 启动（需 LLM_* / CHECKPOINT_*，见 scripts/b
 环境变量同 AF C18 契约：`LLM_API_KEY/LLM_MODEL_ID/LLM_BASE_URL`（必填）、
 `CHECKPOINT_JDBC_URL/_USERNAME/_PASSWORD`、`SERVER_HOST/SERVER_PORT`、`AGENT_WORKSPACE_DIR`。
 
-## e2e 门禁实况（AF playwright api-core，2026-10-02）
+## AF 对齐验收（`e2e/af/`）
 
-以 agent-framework 同一套 e2e 套件（`agent-framework/e2e/tests/api-core.spec.ts`，51 用例）对 dsh 运行时实跑：
-**37 通过 / 13 红 / 1 skip**。分组实况：
+对外接口的验收口径是 agent-manager `agent-framework` 的**上游 e2e 原样**：基线钉在 `e2e/af/AF_BASELINE`
+（当前 `a98771a3`，15 个 spec / 225 用例），spec、lib、mock、录制件逐字节等于钉版提交（`verify.mjs` 按
+git blob 校验），只有 `scripts/` 换成拉起 dsh 的覆盖层。agent-manager 需在本地有克隆（同层目录，或设
+`AF_REPO`）。
 
-| 组 | 结果 | 红项与归属 |
-|---|---|---|
-| S 基础 | **8/8 全绿** | ——（S5 userHeaders per-call 已实现：别名直连 MCP 调用 + _meta 双通道 + qualified 直调 fail-closed） |
-| F 文件 | **7/7 全绿** | ——（F2 图片经 admitEncodedImages→ImageBlock→请求 image_url 内联；模型须声明 `input:[text,image]`） |
-| H HITL | **7/7 全绿** | —— |
-| A A2A | **5/5 全绿** | ——（POST / JSON-RPC message/send·stream·tasks/get + llm-calls 事件化记录/隔离） |
-| M MCP Apps | 1/4 | UI 资源代理 + ui_context 注入（M3） |
-| SK/HA/FW/MEM | 0/10 | 技能 L4 管理（M3）、history 归档双源（M3）、平台库兼容（FW 为 Java agent_state 专属）、记忆关断（M3） |
+| 入口 | 作用 |
+|---|---|
+| `bash e2e/af/sync.sh` | 把钉版上游套件导出到 `.af-e2e/` 并叠加覆盖层（校验漂移与完整性） |
+| `bash e2e/af/run.sh <分组\|project> [playwright 参数]` | 一键门禁：env-up → playwright → env-down → 刷新矩阵；分组同上游 `scripts/run.sh`（core / multi / sandbox / lifecycle / lifecycle-reuse / agui / protocol / protocol-multi / router） |
+| `bash e2e/af/up.sh core` → `bash e2e/af/test.sh …` → `bash e2e/af/down.sh` | 两段式：环境只起一次，反复聚焦调试 |
+| `make af-gate` | 棘轮：已通过的上游用例不允许回退（每阶段提交前、CI 每次运行都过） |
+| `bash e2e/af/build-af.sh` | 从钉版源码构建 Java 版 AF jar（需 JDK 21 + Maven；差分对照的金标准来源） |
+| `node e2e/af/golden.mjs capture` / `compare [--all] [--strict]` | 差分对照：同一请求集（`golden/corpus.json`）分别打 AF 与 dsh，比对状态码、响应头、响应体与 SSE 帧序，补 e2e 没断言到的字段 |
 
-复跑：`AF_E2E_ROOT=<agent-manager>/agent-framework/e2e bash e2e/run-af-e2e.sh`。
+实况不手写：**[`e2e/af/PARITY.md`](e2e/af/PARITY.md)** 由 `e2e/af/report.mjs` 从每次实跑结果生成；
+`e2e/af/not-applicable.json` 单列不适用用例（直连数据库的 Java 内部实现——dsh 的表结构自有，只做接口级兼容）。
+旧入口 `e2e/run-af-e2e.sh` 只覆盖 S/F/H 三组，已被 `e2e/af/run.sh` 取代。
 
-**CI 门禁**（`.github/workflows/ci.yml`，master push/PR 触发，2026-10-02 首绿）：
-单元测试 13 + M0 冒烟 24 断言 + **AF 门禁 S/F/H 组 21 用例实跑** + ask-deny 确定性回归 5 断言，
-全部在 GitHub Actions（MySQL 8 service 容器 + 主仓 mock 基建 checkout）一票通过。
+**CI 门禁**（`.github/workflows/ci.yml`）：单元 + 契约单测 → M0 冒烟 → 钉版 checkout + `sync.sh` →
+`run.sh core` → `af-gate` → ask-deny 确定性回归。MySQL 与 Redis 由 service 容器提供。
 
 ## release-agent 切换验证（2026-10-02，已切换）
 

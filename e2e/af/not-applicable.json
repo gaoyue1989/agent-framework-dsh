@@ -1,0 +1,10 @@
+{
+  "_reason": "直连 MySQL 断言 AF 内部表（AgentScope/Flyway 专属）。dsh 存储层仅接口级兼容、沿用自有表结构，这些用例无法原样通过；其中接口可观测的行为由 dsh 侧等价测试覆盖（见 README「验收口径」）。",
+  "FW1": "直查 agent_state 槽位行（SUBSTRING_INDEX 双臂）与删除零孤儿",
+  "FW2": "向 agent_state / session_user 直插种子行后断言 updated_at 溯源",
+  "FW3": "Flyway baseline(5) 升级路径与 flyway_schema_history 版本列表",
+  "HA3": "向 session_message 直插压缩归档行后断言合并视图",
+  "HA4": "向 session_message 直插合成提醒行后断言过滤",
+  "CX6": "断言 session_context 表随 DELETE 线程级联（落库断言部分）",
+  "PA2": "断言 session_message 表角色（落库断言部分）"
+}

@@ -1,0 +1,368 @@
+{
+  "_comment": "差分对照请求集（Java 版 AF 录金标准，dsh 逐字段比对）。name 即金标准文件名；scrub 里的键在比对前递归剔除（时间戳/序号/uuid 等每次运行都不同的值），可引用 scrubSets 里的具名集合；tracked=true 的请求进入棘轮门禁（golden.mjs compare 默认只判 tracked，随各阶段逐步纳入）。占位符 ${run} 每次运行替换为唯一串（路径/请求头/请求体通用，响应里的同一串比对前归一为 ${run}），会话与用户因此互不串扰、可重复采集；请求按数组顺序发送，after 仅标注依赖。契约权威顺序：上游 e2e > AF 源码 > 本金标准。",
+  "scrubSets": {
+    "sse-ids": [
+      "seq",
+      "id",
+      "session_id",
+      "replyId",
+      "turnId",
+      "blockId",
+      "created_at",
+      "elapsed_ms",
+      "usage",
+      "inputTokens",
+      "outputTokens",
+      "cachedTokens",
+      "totalTokens"
+    ],
+    "sse-seq": [
+      "id",
+      "session_id",
+      "replyId",
+      "turnId",
+      "blockId",
+      "created_at",
+      "elapsed_ms",
+      "usage",
+      "inputTokens",
+      "outputTokens",
+      "cachedTokens",
+      "totalTokens"
+    ]
+  },
+  "requests": [
+    {
+      "name": "root",
+      "method": "GET",
+      "path": "/"
+    },
+    {
+      "name": "health",
+      "method": "GET",
+      "path": "/health"
+    },
+    {
+      "name": "metadata",
+      "method": "GET",
+      "path": "/metadata"
+    },
+    {
+      "name": "metadata-details",
+      "method": "GET",
+      "path": "/metadata?includeDetails=true"
+    },
+    {
+      "name": "agent-card",
+      "method": "GET",
+      "path": "/.well-known/agent-card.json"
+    },
+    {
+      "name": "system-prompt",
+      "method": "GET",
+      "path": "/system-prompt"
+    },
+    {
+      "name": "tools",
+      "method": "GET",
+      "path": "/tools"
+    },
+    {
+      "name": "tools-internal",
+      "method": "GET",
+      "path": "/tools?includeInternal=true"
+    },
+    {
+      "name": "mcp",
+      "method": "GET",
+      "path": "/mcp"
+    },
+    {
+      "name": "skills",
+      "method": "GET",
+      "path": "/skills"
+    },
+    {
+      "name": "skills-available",
+      "method": "GET",
+      "path": "/skills/available"
+    },
+    {
+      "name": "models",
+      "method": "GET",
+      "path": "/models"
+    },
+    {
+      "name": "models-system",
+      "method": "GET",
+      "path": "/models/system"
+    },
+    {
+      "name": "threads-empty-user",
+      "method": "GET",
+      "path": "/threads?userId=oaf-golden-nobody"
+    },
+    {
+      "name": "thread-status-unknown",
+      "method": "GET",
+      "path": "/threads/oaf-golden-unknown/status"
+    },
+    {
+      "name": "thread-history-unknown",
+      "method": "GET",
+      "path": "/threads/oaf-golden-unknown/history"
+    },
+    {
+      "name": "thread-detail-unknown",
+      "method": "GET",
+      "path": "/threads/oaf-golden-unknown"
+    },
+    {
+      "name": "thread-llm-calls-unknown",
+      "method": "GET",
+      "path": "/threads/oaf-golden-unknown/llm-calls"
+    },
+    {
+      "name": "not-found",
+      "method": "GET",
+      "path": "/oaf-golden-nope"
+    },
+    {
+      "name": "semicolon-path",
+      "method": "GET",
+      "path": "/threads/a;b/status",
+      "scrub": [
+        "timestamp"
+      ]
+    },
+    {
+      "name": "skills-users-missing-header",
+      "method": "GET",
+      "path": "/skills/users"
+    },
+    {
+      "name": "admin-reload-status",
+      "method": "GET",
+      "path": "/admin/reload"
+    },
+    {
+      "name": "agui-disabled",
+      "method": "GET",
+      "path": "/agui/runs"
+    },
+    {
+      "name": "thread-reserved-namespace",
+      "method": "GET",
+      "path": "/threads/u-1/status",
+      "headers": {
+        "X-User-Id": "someone-else"
+      }
+    },
+    {
+      "name": "thread-patch-unknown-model",
+      "method": "PATCH",
+      "path": "/threads/oaf-golden-patch",
+      "body": {
+        "model": "oaf-golden-missing-model"
+      }
+    },
+    {
+      "name": "context-blank-key",
+      "method": "POST",
+      "path": "/threads/oaf-golden-ctx/context",
+      "body": {
+        "key": "",
+        "content": "x"
+      }
+    },
+    {
+      "name": "files-non-uuid",
+      "method": "GET",
+      "path": "/files/not-a-uuid"
+    },
+    {
+      "name": "files-random-uuid",
+      "method": "GET",
+      "path": "/files/00000000-0000-4000-8000-000000000000"
+    },
+    {
+      "name": "chat-blank-message",
+      "method": "POST",
+      "path": "/threads/chat",
+      "body": {
+        "message": "   ",
+        "userId": "${run}-user",
+        "sessionId": "${run}-blank"
+      },
+      "sse": true,
+      "scrub": [
+        "id",
+        "session_id"
+      ]
+    },
+    {
+      "name": "chat-missing-body",
+      "method": "POST",
+      "path": "/threads/chat",
+      "body": {},
+      "sse": true,
+      "scrub": [
+        "id",
+        "session_id"
+      ]
+    },
+    {
+      "name": "thread-stop-unknown",
+      "method": "POST",
+      "path": "/threads/oaf-golden-unknown/stop"
+    },
+    {
+      "name": "subscribe-unknown-thread",
+      "method": "GET",
+      "path": "/threads/oaf-golden-unknown/subscribe?afterSeq=0",
+      "sse": true,
+      "scrub": "sse-ids"
+    },
+    {
+      "name": "chat-plain-stream",
+      "method": "POST",
+      "path": "/threads/chat",
+      "sse": true,
+      "body": {
+        "message": "[E2E:plain] oaf-golden",
+        "userId": "${run}-user",
+        "sessionId": "${run}"
+      },
+      "scrub": "sse-seq",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-status-after-chat",
+      "method": "GET",
+      "path": "/threads/${run}/status",
+      "after": "chat-plain-stream",
+      "scrub": [
+        "session_id",
+        "reply_id"
+      ],
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-status-after-chat-non-owner",
+      "method": "GET",
+      "path": "/threads/${run}/status",
+      "after": "chat-plain-stream",
+      "headers": {
+        "X-User-Id": "someone-else"
+      }
+    },
+    {
+      "name": "thread-status-after-chat-anonymous",
+      "method": "GET",
+      "path": "/threads/${run}/status",
+      "after": "chat-plain-stream"
+    },
+    {
+      "name": "thread-history-after-chat",
+      "method": "GET",
+      "path": "/threads/${run}/history",
+      "after": "chat-plain-stream",
+      "scrub": [
+        "session_id",
+        "msg_id",
+        "reply_id"
+      ],
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-detail-after-chat",
+      "method": "GET",
+      "path": "/threads/${run}",
+      "after": "chat-plain-stream",
+      "scrub": [
+        "session_id",
+        "updated_at",
+        "msg_id",
+        "reply_id"
+      ],
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-llm-calls-after-chat",
+      "method": "GET",
+      "path": "/threads/${run}/llm-calls",
+      "after": "chat-plain-stream",
+      "scrub": [
+        "session_id",
+        "timestamp",
+        "call_id",
+        "duration_ms",
+        "usage",
+        "content"
+      ],
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "threads-list-after-chat",
+      "method": "GET",
+      "path": "/threads?userId=oaf-golden-user",
+      "after": "chat-plain-stream",
+      "scrub": [
+        "session_id",
+        "thread_id",
+        "updated_at"
+      ],
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "subscribe-replay",
+      "method": "GET",
+      "path": "/threads/${run}/subscribe?afterSeq=0",
+      "sse": true,
+      "after": "chat-plain-stream",
+      "scrub": "sse-seq",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "subscribe-afterseq-negative",
+      "method": "GET",
+      "path": "/threads/${run}/subscribe?afterSeq=-1",
+      "sse": true,
+      "after": "chat-plain-stream",
+      "scrub": "sse-ids",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "subscribe-afterseq-tail",
+      "method": "GET",
+      "path": "/threads/${run}/subscribe?afterSeq=1000000",
+      "sse": true,
+      "after": "chat-plain-stream",
+      "scrub": "sse-ids",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-delete-unknown",
+      "method": "DELETE",
+      "path": "/threads/oaf-golden-unknown"
+    }
+  ]
+}

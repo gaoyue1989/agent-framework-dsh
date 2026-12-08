@@ -1,0 +1,10 @@
+{
+  "status": 404,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "message": "Session 'u-1' not found",
+    "error": "thread_not_found"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "capturedAt": "2026-12-08T04:03:59.675Z",
+  "baseline": "a98771a3bed991c4343917f01ae7159f61118728",
+  "source": "pinned-build",
+  "jar": {
+    "name": "agent-framework-2.1.0.jar",
+    "sha256": "d1cdd0d10cbe9eecc3aca79568b5bbcbfbd023d8bce39ea9f4f8434e8229db87"
+  }
+}

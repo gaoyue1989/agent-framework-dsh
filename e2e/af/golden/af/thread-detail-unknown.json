@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "oaf-golden-unknown",
+    "user_id": null,
+    "model": "",
+    "updated_at": "",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": []
+  }
+}

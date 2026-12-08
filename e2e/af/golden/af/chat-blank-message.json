@@ -1,0 +1,19 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "data": {
+        "type": "error",
+        "error": "message or fileIds is required",
+        "session_id": "${run}-blank"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": ""
+  },
+  "closed": true
+}

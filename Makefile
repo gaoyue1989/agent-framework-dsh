@@ -24,7 +24,7 @@ run:
 	node scripts/boot.mjs
 
 test:
-	node --test "test/*.test.mjs"
+	node --test "test/*.test.mjs" "test/contract/*.test.mjs"
 
 # M0 冒烟 e2e：自起 mock LLM（复用 agent-framework 录制回放件）+ 运行时 + 24 项断言
 smoke:
@@ -33,6 +33,32 @@ smoke:
 # ask 工具安全降级确定性验证（假 MCP server + 自制回放夹具，本地零集群依赖）
 test-ask-deny:
 	node e2e/ask-deny.test.mjs
+
+# ---- AF e2e 验收覆盖层（上游套件原样对 dsh 实跑；矩阵见 e2e/af/PARITY.md）----
+# 本地基础设施：MySQL :13306 / Redis :16379（上游 agent-framework/e2e/scripts/local-infra.sh 同款容器）
+AF_E2E_GROUP ?= core
+.PHONY: af-sync af-run af-report af-gate af-build af-golden
+af-sync:
+	bash e2e/af/sync.sh
+
+# 一键门禁：env-up → playwright → env-down → 刷新验收矩阵（AF_E2E_GROUP=core|multi|sandbox|...）
+af-run:
+	bash e2e/af/run.sh $(AF_E2E_GROUP)
+
+af-report:
+	node e2e/af/report.mjs
+
+# 钉版 AF jar（差分对照的金标准来源；需 JDK 21 + Maven，缺省落在 /tmp/af-<基线短 SHA>）
+af-build:
+	bash e2e/af/build-af.sh
+
+# 差分对照：金标准（e2e/af/golden/af/，对钉版 AF 录制）对比 dsh，tracked 请求全等才通过
+af-golden:
+	node e2e/af/golden.mjs compare --strict
+
+# 棘轮门禁：已通过的上游用例不得回退（对照 HEAD 提交的矩阵）
+af-gate:
+	node e2e/af/gate.mjs
 
 clean:
 	rm -rf $(DSH_HOME_DIR)/logs $(DSH_HOME_DIR)/storage

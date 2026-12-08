@@ -1,0 +1,12 @@
+{
+  "status": 404,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "timestamp": "2026-12-08T04:03:58.422+00:00",
+    "status": 404,
+    "error": "Not Found",
+    "path": "/threads/a;b/status"
+  }
+}

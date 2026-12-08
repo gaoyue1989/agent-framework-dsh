@@ -8,10 +8,12 @@
   "scripts": {
     "boot": "node scripts/boot.mjs",
     "smoke": "node e2e/smoke.mjs",
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\" \"test/contract/*.test.mjs\""
   },
   "devDependencies": {
     "@deepseek-ai/dsh": "0.2.0-rc.2",
+    "@oaf/oaf-common": "workspace:*",
+    "@oaf/oaf-contract": "workspace:*",
     "@oaf/oaf-server": "workspace:*"
   },
   "engines": {

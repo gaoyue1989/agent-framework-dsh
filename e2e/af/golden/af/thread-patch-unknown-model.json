@@ -1,0 +1,10 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "message": "unknown_model: oaf-golden-missing-model",
+    "error": "unknown_model"
+  }
+}

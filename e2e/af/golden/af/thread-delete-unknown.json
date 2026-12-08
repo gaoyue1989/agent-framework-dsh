@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "oaf-golden-unknown",
+    "deleted": true,
+    "rows_affected": 1
+  }
+}

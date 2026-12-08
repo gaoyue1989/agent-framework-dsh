@@ -1,0 +1,66 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "name": "E2E Test Agent",
+    "description": "E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3） 【A2A 通道限制】message/send 不支持需人工确认（ask）的变更类工具（publish_service/update_service_env/republish_service/unpublish_service/delete_service）：调用会挂起且无法经 A2A 批准，同会话后续请求也会失败。变更类操作请使用平台 HTTP 链路：POST /threads/chat + POST /threads/{sessionId}/confirm-stream。",
+    "url": "",
+    "version": "1.0.0",
+    "provider": {
+      "organization": "agentmanager"
+    },
+    "capabilities": {
+      "streaming": true,
+      "pushNotifications": false,
+      "stateTransitionHistory": true
+    },
+    "defaultInputModes": [
+      "text",
+      "text/plain"
+    ],
+    "defaultOutputModes": [
+      "text",
+      "text/plain",
+      "a2ui/v0.8"
+    ],
+    "skills": [
+      {
+        "id": "demo-skill",
+        "outputModes": [
+          "text",
+          "text/plain"
+        ],
+        "name": "demo-skill",
+        "description": "E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）",
+        "inputModes": [
+          "text"
+        ]
+      }
+    ],
+    "extensions": [
+      {
+        "params": {
+          "acceptsInlineCatalogs": true,
+          "supportedCatalogIds": [
+            "https://a2ui.org/specification/v0_8/standard_catalog_definition.json"
+          ]
+        },
+        "uri": "https://a2ui.org/a2a-extension/a2ui/v0.8"
+      }
+    ],
+    "agent_protocol": {
+      "hitl": false,
+      "task_store": "",
+      "enabled": false,
+      "streaming": false
+    },
+    "securitySchemes": {
+      "bearer": {
+        "description": "Bearer token authentication",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

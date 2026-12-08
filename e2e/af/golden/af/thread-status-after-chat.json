@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "",
+    "state": "completed",
+    "stopping": false,
+    "reply_id": "3423b4c7-7236-4af4-af4a-ef6ed777afb9",
+    "latest_event_seq": 11,
+    "pending_confirm": "",
+    "session_id": "${run}"
+  }
+}

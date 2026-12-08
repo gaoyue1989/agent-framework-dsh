@@ -1,0 +1,38 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "agent": "E2E Test Agent",
+    "slug": "agentmanager/e2e-agent",
+    "version": "1.0.0",
+    "description": "E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3）",
+    "protocols": {
+      "oaf": "v0.8.0",
+      "a2ui": "v0.8",
+      "a2a": "1.0.0",
+      "agent_protocol": {
+        "hitl": false,
+        "task_store": "",
+        "enabled": false,
+        "streaming": false
+      }
+    },
+    "oaf": {
+      "tools": [],
+      "mcp": 5,
+      "sub_agents": 0,
+      "skills": 0
+    },
+    "endpoints": {
+      "threads": "/threads",
+      "agent_card": "/.well-known/agent-card.json",
+      "health": "/health",
+      "jsonrpc": "/",
+      "metadata": "/metadata",
+      "debug": "/debug"
+    },
+    "engine": "AgentScope Java 2.0"
+  }
+}

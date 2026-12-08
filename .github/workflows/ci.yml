@@ -27,14 +27,27 @@ jobs:
         options: >-
           --health-cmd "mysqladmin ping -h localhost"
           --health-interval 10s --health-timeout 5s --health-retries 10
+      # 上游 e2e 核心组硬依赖 Redis（事件流存 Redis Streams；/status 在 Redis 不可时 503）
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: gaoyue1989/agent-manager       # e2e 依赖主仓 mock 基建
-          path: agent-manager
+          path: agent-framework-dsh
+      - name: 读取 AF 验收基线（e2e/af/AF_BASELINE）
+        id: baseline
+        working-directory: agent-framework-dsh
+        run: echo "sha=$(cat e2e/af/AF_BASELINE)" >> "$GITHUB_OUTPUT"
+      # 主仓按钉版提交检出：验收套件不随上游默认分支漂移（mock 基建与 e2e 同源）
       - uses: actions/checkout@v4
         with:
-          path: agent-framework-dsh
+          repository: gaoyue1989/agent-manager
+          ref: ${{ steps.baseline.outputs.sha }}
+          path: agent-manager
       - uses: pnpm/action-setup@v4
         with:
           version: 10.33.2
@@ -46,29 +59,43 @@ jobs:
       - name: 安装依赖 + dsh-home 自举
         working-directory: agent-framework-dsh
         run: make install
-      - name: 单元测试（帧序列化快照）
+      - name: 单元测试（帧序列化快照 + 契约单测）
         working-directory: agent-framework-dsh
         run: make test
+      - name: 导出钉版 AF e2e 套件 + dsh 覆盖层（spec 零改动校验）
+        working-directory: agent-framework-dsh
+        run: bash e2e/af/sync.sh
+      # 上游 core 分组含 ui 项目（chromium 驱动调试页），浏览器随套件的 playwright 版本安装
+      - name: 安装 Playwright 浏览器（上游 ui 项目依赖 chromium）
+        working-directory: agent-framework-dsh/.af-e2e/agent-framework/e2e
+        run: npx playwright install --with-deps chromium
       - name: M0 冒烟 e2e（三驱动之 spawn：24 断言 + 冷恢复）
         working-directory: agent-framework-dsh
         env:
-          AF_E2E_DIR: ${{ github.workspace }}/agent-manager/agent-framework/e2e
+          AF_E2E_DIR: ${{ github.workspace }}/agent-framework-dsh/.af-e2e/agent-framework/e2e
           CHECKPOINT_JDBC_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_dsh
           CHECKPOINT_USERNAME: e2e
           CHECKPOINT_PASSWORD: e2e-pass
         run: make smoke
-      - name: AF 门禁套件 S/F/H 组（api-core 对 dsh 实跑）
+      # 上游 e2e 原样对 dsh 实跑（core 分组 = api-core + api-models + api-reload + ui），
+      # 门禁口径是棘轮：已通过用例不得回退（e2e/af/gate.mjs 对照提交的验收矩阵）。
+      # 超时压到 90s、重试关掉：对齐期未通过用例多，按上游默认（180s + CI 重试 1 次）会把 job 拖到数小时；
+      # 矩阵接近全绿后恢复上游默认值。单测超 90s 的用例届时单独评估。
+      - name: AF e2e 验收（上游 core 分组原样实跑 + 棘轮门禁）
         working-directory: agent-framework-dsh
         env:
-          AF_E2E_ROOT: ${{ github.workspace }}/agent-manager/agent-framework/e2e
-          CHECKPOINT_JDBC_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_dsh
-          CHECKPOINT_USERNAME: e2e
-          CHECKPOINT_PASSWORD: e2e-pass
-        run: bash e2e/run-af-e2e.sh --grep "S1|S2|S3|S4|S6|S7|S8|S9|F1|F4|F6|F7|F8|F12|H1|H2|H3|H4|H5|H6|H8" --reporter=line
+          MYSQL_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_e2e
+          MYSQL_USER: e2e
+          MYSQL_PASS: e2e-pass
+          REDIS_URL: redis://127.0.0.1:6379
+        run: |
+          cp e2e/af/parity-matrix.json "$RUNNER_TEMP/matrix-before.json"
+          bash e2e/af/run.sh core --timeout=90000 --retries=0 || true
+          node e2e/af/gate.mjs "$RUNNER_TEMP/matrix-before.json"
       - name: ask 工具安全降级确定性验证
         working-directory: agent-framework-dsh
         env:
-          AF_E2E_DIR: ${{ github.workspace }}/agent-manager/agent-framework/e2e
+          AF_E2E_DIR: ${{ github.workspace }}/agent-framework-dsh/.af-e2e/agent-framework/e2e
           CHECKPOINT_JDBC_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_dsh
           CHECKPOINT_USERNAME: e2e
           CHECKPOINT_PASSWORD: e2e-pass

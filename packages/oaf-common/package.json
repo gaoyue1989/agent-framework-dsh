@@ -1,15 +1,17 @@
 {
   "name": "@oaf/oaf-common",
   "version": "0.1.0-m0",
-  "description": "OAF dsh 运行时公共件：JDBC URL 解析 / MySQL 连接池 / 轻量版本表迁移器",
+  "description": "OAF dsh 运行时公共件：JDBC URL 解析 / MySQL 连接池 / 轻量版本表迁移器 / 最小 RESP（Redis）客户端",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./resp": "./lib/resp.js",
     "./package.json": "./package.json"
   },
   "files": [
-    "lib/index.js"
+    "lib/index.js",
+    "lib/resp.js"
   ],
   "license": "MIT",
   "dependencies": {

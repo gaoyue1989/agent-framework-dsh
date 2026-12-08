@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "default_model": "system",
+    "fallback_model": "",
+    "fallback_source": "none",
+    "models": [
+      {
+        "id": "system",
+        "name": "e2e-mock-model（系统）",
+        "provider": "openai",
+        "source": "system",
+        "enabled": true,
+        "model_id": "e2e-mock-model",
+        "is_default": true,
+        "is_fallback": false
+      }
+    ]
+  }
+}

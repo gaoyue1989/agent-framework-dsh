@@ -6,7 +6,7 @@
  * 且工具体从未执行（假 server 的调用计数为 0）。
  */
 import { execSync, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -138,7 +138,11 @@ writeFileSync(path.join(TMP, 'tool-write.json'), JSON.stringify({
 }));
 
 // 4. 起 mock LLM（自定义夹具目录）+ 假 MCP + 运行时
-const afE2e = process.env.AF_E2E_DIR ?? path.join(ROOT, '..', 'agent-framework', 'e2e');
+// 同 e2e/smoke.mjs：缺省取 e2e/af/sync.sh 的物化目录，未物化时回落到旧的模块内布局
+const afE2e = process.env.AF_E2E_DIR
+  ?? [path.join(ROOT, '.af-e2e', 'agent-framework', 'e2e'), path.join(ROOT, '..', 'agent-framework', 'e2e')]
+    .find(p => existsSync(path.join(p, 'mock', 'llm-server.mjs')))
+  ?? path.join(ROOT, '..', 'agent-framework', 'e2e');
 const mock = spawn('node', [path.join(afE2e, 'mock', 'llm-server.mjs')], {
   env: { ...process.env, MOCK_LLM_PORT: String(MOCK_PORT), MOCK_LLM_FIXTURES: TMP },
   stdio: ['ignore', 'ignore', 'inherit'],
