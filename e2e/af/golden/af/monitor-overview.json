@@ -1,0 +1,19 @@
+{
+  "body": {
+    "connected": true,
+    "new_sessions": 1,
+    "sessions_pending_confirm": 0,
+    "sessions_with_error": 0,
+    "sessions_with_problem": 0,
+    "tool_calls": 1,
+    "total_answers": 3,
+    "total_messages": 6,
+    "total_sessions": 1,
+    "total_turns": 2,
+    "total_users": 1
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 200
+}

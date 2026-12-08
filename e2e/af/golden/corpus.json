@@ -50,6 +50,16 @@
         "pattern": "(/tmp/[^\\s\"`)]*/\\.agentscope/workspace|/tmp/oaf-dsh-workspaces/[^\\s\"`)]+)",
         "replace": "${workspace}"
       }
+    ],
+    "monitor-time": [
+      {
+        "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?[+-]\\d{2}:\\d{2}",
+        "replace": "${time}"
+      },
+      {
+        "pattern": "monitor-qa-\\d{8}-\\d{6}\\.csv",
+        "replace": "monitor-qa-${stamp}.csv"
+      }
     ]
   },
   "requests": [
@@ -1153,6 +1163,201 @@
         "reply_id"
       ],
       "tracked": true
+    },
+    {
+      "name": "chat-mo-plain",
+      "tracked": true,
+      "method": "POST",
+      "path": "/threads/chat",
+      "sse": true,
+      "headers": {
+        "X-User-Id": "${run}-mo"
+      },
+      "body": {
+        "message": "[E2E:plain] oaf-golden",
+        "userId": "${run}-mo",
+        "sessionId": "${run}-mo"
+      },
+      "scrub": "sse-seq"
+    },
+    {
+      "name": "chat-mo-tool",
+      "tracked": true,
+      "method": "POST",
+      "path": "/threads/chat",
+      "sse": true,
+      "headers": {
+        "X-User-Id": "${run}-mo"
+      },
+      "body": {
+        "message": "[E2E:tool:echo](mo-${run})",
+        "userId": "${run}-mo",
+        "sessionId": "${run}-mo"
+      },
+      "scrub": "sse-seq",
+      "after": "chat-mo-plain"
+    },
+    {
+      "name": "monitor-overview",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/overview?userId=${run}-mo&from=2000-01-01T00%3A00%3A00Z&to=2099-12-31T23%3A59%3A59Z",
+      "after": "chat-mo-tool"
+    },
+    {
+      "name": "monitor-tools",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/tools?userId=${run}-mo&from=2000-01-01T00%3A00%3A00Z&to=2099-12-31T23%3A59%3A59Z",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool"
+    },
+    {
+      "name": "monitor-sessions",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/sessions?userId=${run}-mo&from=2000-01-01T00%3A00%3A00Z&to=2099-12-31T23%3A59%3A59Z&limit=2",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool"
+    },
+    {
+      "name": "monitor-sessions-problem",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/sessions?userId=${run}-mo&onlyProblem=true",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool"
+    },
+    {
+      "name": "monitor-messages",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/messages?userId=${run}-mo&limit=3",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool",
+      "scrub": [
+        "msg_id",
+        "content_length"
+      ]
+    },
+    {
+      "name": "monitor-messages-keyword",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/messages?keyword=mo-${run}&limit=3",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool",
+      "scrub": [
+        "msg_id",
+        "content_length"
+      ]
+    },
+    {
+      "name": "monitor-qa-export",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/qa-export?userId=${run}-mo",
+      "normalize": "monitor-time",
+      "after": "chat-mo-tool"
+    },
+    {
+      "name": "monitor-tools-limit-invalid",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/tools?limit=abc"
+    },
+    {
+      "name": "monitor-tools-limit-blank",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/tools?userId=${run}-mo&limit=%20",
+      "normalize": "monitor-time"
+    },
+    {
+      "name": "monitor-sessions-limit-blank",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/sessions?limit=%20"
+    },
+    {
+      "name": "monitor-overview-post",
+      "tracked": true,
+      "method": "POST",
+      "path": "/debug/monitor/overview"
+    },
+    {
+      "name": "monitor-unknown",
+      "tracked": true,
+      "method": "GET",
+      "path": "/debug/monitor/nothing"
+    },
+    {
+      "name": "threads-list-trailing-slash",
+      "tracked": true,
+      "method": "GET",
+      "path": "/threads/"
+    },
+    {
+      "name": "threads-list-post",
+      "tracked": true,
+      "method": "POST",
+      "path": "/threads"
+    },
+    {
+      "name": "thread-put",
+      "tracked": true,
+      "method": "PUT",
+      "path": "/threads/${run}",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-history-limit-blank",
+      "tracked": true,
+      "method": "GET",
+      "path": "/threads/${run}/history?limit=%20",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      }
+    },
+    {
+      "name": "thread-history-limit-empty",
+      "tracked": true,
+      "method": "GET",
+      "path": "/threads/${run}/history?limit=&beforeId=",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      },
+      "scrub": [
+        "session_id",
+        "msg_id",
+        "reply_id"
+      ]
+    },
+    {
+      "name": "threads-chat-get",
+      "tracked": true,
+      "method": "GET",
+      "path": "/threads/chat"
+    },
+    {
+      "name": "threads-chat-put",
+      "tracked": true,
+      "method": "PUT",
+      "path": "/threads/chat"
+    },
+    {
+      "name": "health-post",
+      "tracked": true,
+      "method": "POST",
+      "path": "/health"
+    },
+    {
+      "name": "tools-post",
+      "tracked": true,
+      "method": "POST",
+      "path": "/tools"
     }
   ]
 }

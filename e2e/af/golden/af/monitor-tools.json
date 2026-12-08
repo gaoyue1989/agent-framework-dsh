@@ -1,0 +1,26 @@
+{
+  "body": {
+    "connected": true,
+    "recent": [
+      {
+        "created_at": "${time}",
+        "result_state": "success",
+        "session_id": "${run}-mo",
+        "tool_call_id": "call_4f96dfb181ad41858aebad96",
+        "tool_name": "echo"
+      }
+    ],
+    "tools": [
+      {
+        "calls": 1,
+        "errors": 0,
+        "last_call": "${time}",
+        "tool_name": "echo"
+      }
+    ]
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 200
+}

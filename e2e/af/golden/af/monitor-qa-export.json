@@ -1,0 +1,9 @@
+{
+  "body": "\"用户\",\"会话ID\",\"会话标题\",\"提问时间\",\"用户提问\",\"回答时间\",\"助手回答\",\"trace_id\"\r\n\"${run}-mo\",\"${run}-mo\",\"端到端链路畅通，测试正常\",\"${time}\",\"[E2E:plain] oaf-golden\",\"${time}\",\"端到端链路畅通，测试正常。\",\"\"\r\n\"${run}-mo\",\"${run}-mo\",\"端到端链路畅通，测试正常\",\"${time}\",\"[E2E:tool:echo](mo-${run})\",\"${time}\",\"echo 工具已成功回显内容：\"\"端到端回显内容\"\"。\",\"\"\r\n",
+  "headers": {
+    "cache-control": "no-store",
+    "content-disposition": "attachment; filename=\"monitor-qa-${stamp}.csv\"",
+    "content-type": "text/csv;charset=UTF-8"
+  },
+  "status": 200
+}

@@ -22,7 +22,10 @@ case "$(basename "$0")" in
     af::env
     cd "$AF_SUITE" || exit 1
     # shellcheck disable=SC2086  # 调用方传入的参数原样透传
+    # spec 里直连数据库的用例（archive-seed 种子、落库断言）指向 dsh 自己的库：表同名同构的断言真跑，
+    # 依赖 AF 专有表（agent_state / flyway_schema_history …）的用例按 not-applicable.json 单列
     E2E_BASE="${E2E_BASE:-http://127.0.0.1:${E2E_BASE_PORT}}" \
+    MYSQL_URL="$(af::dsh_jdbc)" \
     PLAYWRIGHT_JSON_OUTPUT_NAME="$AF_REPORT_DIR/focus-$(date +%s).json" \
     npx playwright test --reporter=line,json "$@"
     ;;

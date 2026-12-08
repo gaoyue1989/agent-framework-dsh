@@ -27,7 +27,7 @@ export function parseJdbcUrl(jdbcUrl) {
 /** 创建 MySQL 连接池（database 不存在时由调用方先 ensureDatabase）。 */
 export function createPool({ jdbcUrl, username, password }, extra = {}) {
   const { host, port, database } = parseJdbcUrl(jdbcUrl);
-  return mysql.createPool({
+  const pool = mysql.createPool({
     host,
     port,
     user: username,
@@ -36,8 +36,15 @@ export function createPool({ jdbcUrl, username, password }, extra = {}) {
     connectionLimit: Number(process.env.OAF_MYSQL_POOL_SIZE ?? 8),
     // JSON 列可读性：不启用 string 化，mysql2 默认对 JSON 列返回已解析对象
     charset: 'utf8mb4',
+    // 库里的 DATETIME 按 UTC 解释（AF AgentScopeConfig.dataSource：connectionTimeZone=UTC），
+    // 不随 Node 进程的时区漂移
+    timezone: 'Z',
     ...extra,
   });
+  // 会话时区固定 UTC（AF forceConnectionTimeZoneToSession + connectionInitSql）：NOW(3) /
+  // CURRENT_TIMESTAMP 写入的也是 UTC，与读出口径一致
+  pool.on('connection', (connection) => connection.query("SET time_zone = '+00:00'"));
+  return pool;
 }
 
 /** 确保目标库存在（首次启动/新环境自举；库存在时为 no-op）。 */

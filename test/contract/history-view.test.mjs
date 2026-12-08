@@ -63,14 +63,16 @@ test('工具轮：tool_calls 并入助手消息（input / summary / state / outp
   ]);
   assert.deepEqual(scrub(denied), scrub(goldenBody('thread-history-after-deny').messages));
 
-  // 无结果的调用：挂起确认中 → asking（不带 output）；其余 → running
+  // 无结果的调用回落到 tool_use 自身的调用状态（官方 ToolCallState）：挂起确认中 → asking（不带 output）；
+  // 已派发未有结果 → submitted；尚未派发 → pending
   const pending = view([
-    user('q'), calls('k1', 'echo', '{"text":"x"}'), user('q2', 2), calls('k2', 'echo', '{}', 2),
+    user('q'), calls('k1', 'echo', '{"text":"x"}'), user('q2', 2), calls('k2', 'echo', '{}', 2), user('q3', 3),
+    calls('k3', 'echo', '{}', 3), ev('tool/call', { callId: 'k3', name: 'echo', arguments: '{}' }, 3),
   ], { askingCalls: new Set(['k1']) });
   const askMsg = pending[1];
-  const runMsg = pending[3];
   assert.deepEqual(askMsg.tool_calls, [{ id: 'k1', name: 'echo', input: { text: 'x' }, summary: 'echo x', state: 'asking' }]);
-  assert.equal(runMsg.tool_calls[0].state, 'running');
+  assert.equal(pending[3].tool_calls[0].state, 'pending');
+  assert.equal(pending[5].tool_calls[0].state, 'submitted');
 });
 
 test('结果直返：工具结果在 history 里是占位文案；直返原文作为一条带 generate_reason 的收尾消息（text 块无分隔拼接 / 纯图片走 blocks）', () => {

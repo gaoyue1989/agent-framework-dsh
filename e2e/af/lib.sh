@@ -49,6 +49,10 @@ af::env() { # 导出上游 env-up.sh / spec 所需的连接信息（已设置的
   mkdir -p "$AF_REPORT_DIR"
 }
 
+af::dsh_jdbc() { # 把 MYSQL_URL 的库名换成 dsh 独占库（与 overlay 的 start-agent.sh 同一条 sed）
+  printf '%s' "${MYSQL_URL}" | sed -E "s#^(jdbc:mysql://[^/]+)/[^?]*(\?.*)?\$#\1/${DSH_DB_NAME}\2#"
+}
+
 af::projects() { # 分组 → projects 参数（与上游 scripts/run.sh 的 case 同源）
   case "$1" in
     core)             echo "--project=api-core --project=api-models --project=api-reload --project=ui" ;;

@@ -1,0 +1,18 @@
+{
+  "body": {
+    "context": [],
+    "files": [],
+    "hasMore": false,
+    "messages": [],
+    "model": "",
+    "nextBeforeId": null,
+    "pendingConfirm": null,
+    "session_id": "chat",
+    "updated_at": "",
+    "user_id": null
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 200
+}

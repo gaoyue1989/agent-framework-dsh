@@ -32,25 +32,39 @@ export function resetDisplayZoneCache() {
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 
+// 按显示时区缓存格式化器：Intl.DateTimeFormat 的构造要 ~100µs，逐行格式化（运营监控导出、历史列表）时是热点
+const formatters = new Map();
+
+function formatterFor(zone) {
+  let formatter = formatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      timeZoneName: 'longOffset',
+    });
+    formatters.set(zone, formatter);
+  }
+  return formatter;
+}
+
 /**
- * epoch 毫秒 → 显示时区的 ISO_OFFSET_DATE_TIME（Java 同款：秒精度，毫秒非零时追加 `.SSS`）。
+ * epoch 毫秒 → 显示时区的 ISO_OFFSET_DATE_TIME（Java 同款：秒精度；毫秒非零时追加小数秒，
+ * 且取最短位数——`.120` → `.12`、`.500` → `.5`，与 ISO_OFFSET_DATE_TIME 一致）。
  * @param ms epoch 毫秒（null → ""）
  */
 export function formatInstant(ms, zone = displayZone()) {
   if (ms == null || !Number.isFinite(Number(ms))) return '';
   const d = new Date(Number(ms));
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    hourCycle: 'h23',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-    timeZoneName: 'longOffset',
-  }).formatToParts(d);
+  const parts = formatterFor(zone).formatToParts(d);
   const get = type => parts.find(p => p.type === type)?.value ?? '';
   // longOffset 形如 "GMT+08:00"（UTC 为 "GMT"）→ 归一成 +08:00 / +00:00
   const off = (get('timeZoneName') || 'GMT').replace(/^GMT/, '') || '+00:00';
   const millis = d.getUTCMilliseconds();
-  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}${millis ? `.${pad(millis, 3)}` : ''}${off}`;
+  const fraction = millis ? `.${String(millis).padStart(3, '0').replace(/0+$/, '')}` : '';
+  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}:${get('second')}${fraction}${off}`;
 }
 
 /**
@@ -65,6 +79,16 @@ export function formatUtcDateTime(value, zone = displayZone()) {
   const [, y, mo, da, h, mi, s, frac] = m;
   const ms = Number(frac ? frac.padEnd(3, '0').slice(0, 3) : 0);
   return formatInstant(Date.UTC(Number(y), Number(mo) - 1, Number(da), Number(h), Number(mi), Number(s ?? 0), ms), zone);
+}
+
+/** MySQL 的 UTC DATETIME（mysql2 的 Date 实例或 `YYYY-MM-DD HH:mm:ss[.SSS]` 字面量）→ epoch 毫秒；无法识别返回 NaN。 */
+export function utcDateTimeToMs(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return value;
+  if (value == null) return NaN;
+  const text = String(value).trim();
+  const sql = /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(text);
+  return Date.parse(sql ? `${sql[1]}T${sql[2]}Z` : text);
 }
 
 /** Date → Java `Instant.toString()` 同款：UTC 的 ISO-8601，毫秒精度，整秒不带小数（记忆落盘的时间戳）。 */

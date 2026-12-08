@@ -31,7 +31,8 @@ FAILED=0
 bash scripts/env-up.sh || FAILED=1
 if [ "$FAILED" -eq 0 ]; then
   # shellcheck disable=SC2086  # PROJECTS 是有意拆分的多个 --project 参数
-  PLAYWRIGHT_JSON_OUTPUT_NAME="$REPORT" npx playwright test $PROJECTS --reporter=line,json "$@" || FAILED=1
+  # spec 里直连数据库的用例指向 dsh 自己的库（与 test.sh 同口径）
+  MYSQL_URL="$(af::dsh_jdbc)" PLAYWRIGHT_JSON_OUTPUT_NAME="$REPORT" npx playwright test $PROJECTS --reporter=line,json "$@" || FAILED=1
 fi
 bash scripts/env-down.sh
 node "$AF_HERE/report.mjs" || true

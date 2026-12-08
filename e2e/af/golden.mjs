@@ -298,7 +298,10 @@ async function capture(base) {
   for (const req of requests) {
     const out = await send(base, req, run);
     recorded.set(req.name, out);
-    writeFileSync(join(GOLDEN_DIR, `${req.name}.json`), `${JSON.stringify(out, null, 2)}\n`);
+    // 落盘前按键排序——仅 JSON 体请求：AF 的 Map.of 迭代序逐进程随机，不排序则每次重录都是整文件噪声
+    // （比对本就按排序后的键比，排序只是让 diff 可审）。SSE 请求的帧键序是 LinkedHashMap 的稳定线序，
+    // 帧单测钉的是字面 wire 字节，必须原样保留
+    writeFileSync(join(GOLDEN_DIR, `${req.name}.json`), `${JSON.stringify(req.sse ? out : sorted(out), null, 2)}\n`);
     console.log(`[golden] 录制 ${req.name} → ${out.status}`);
   }
   // 稳定性：换一个 run 串对同一实例再录一遍，scrub 后必须逐请求相等。不等说明 scrub 没剔干净

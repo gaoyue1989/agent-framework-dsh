@@ -1,0 +1,29 @@
+{
+  "body": {
+    "count": 1,
+    "hasMore": false,
+    "keyword": "mo-${run}",
+    "limit": 3,
+    "messages": [
+      {
+        "content": "[E2E:tool:echo](mo-${run})",
+        "content_length": 39,
+        "content_truncated": false,
+        "created_at": "${time}",
+        "msg_id": "70ddbd2f-c927-4105-a831-829dfea2ce5e",
+        "role": "user",
+        "session_id": "${run}-mo",
+        "title": "端到端链路畅通，测试正常",
+        "trace_id": "",
+        "user_id": "${run}-mo"
+      }
+    ],
+    "offset": 0,
+    "scan_capped": false,
+    "total": 1
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 200
+}

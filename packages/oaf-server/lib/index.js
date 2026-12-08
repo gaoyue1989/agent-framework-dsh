@@ -23,9 +23,9 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { admitEncodedImages } from '@deepseek-ai/dsh-attachment';
 import { createPool, ensureDatabase, migrate, withTxn } from '@oaf/oaf-common';
 import { AF_CUSTOM_TOOL_NAMES, AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool-catalog';
-import { badRequest, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
+import { badRequest, internalError, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
 import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
-import { formatUtcDateTime } from '@oaf/oaf-contract/time';
+import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
 import { buildSystemPrompt, loggedSystemText, mcpServersSection, presetLoggedSystemText } from './af-prompt.js';
@@ -41,7 +41,13 @@ import { headerUserId, pathSessionId, readBody, readJson, requesterOf, requestPa
 import { SseWriter, controlFrames } from './sse.js';
 import { createTurnSerializer, resultStartFrame, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames } from './frames.js';
 import { parseStageContent } from '@oaf/oaf-contract/stage-progress';
-import { UPLOAD_SECTION_MARKER, buildHistoryView, pendingConfirmView } from './history-view.js';
+import { DEFAULT_HISTORY_LIMIT, TOOL_OUTPUT_MAX_CHARS, UPLOAD_SECTION_MARKER, maskSensitiveText, mergeHistory, pendingConfirmView, stateOnlyView } from './history-view.js';
+import { METADATA_CONFIRM_REQUEST_REPLY_ID, archiveRecords, directClosingNode, historyNodes } from './history-nodes.js';
+import { SessionMessageStore } from './session-archive.js';
+import { SessionCleanupService } from './session-cleanup.js';
+import { ToolAuditStore } from './tool-audit.js';
+import { MonitorService } from './monitor.js';
+import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
 
@@ -158,6 +164,63 @@ const MIGRATIONS = [
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ],
   },
+  {
+    version: 7,
+    name: 'oaf-server-session-message-v7',
+    sql: [
+      // AF session_message 同构（V5 基线 + V14 trace_id）：会话消息轨归档（history 合并视图 / 运营监控的数据源）。
+      // (session_id, msg_id) 幂等唯一键；同消息多次落库按「文本取最长、状态取最新」合并
+      `CREATE TABLE IF NOT EXISTS session_message (
+         id BIGINT AUTO_INCREMENT PRIMARY KEY,
+         session_id VARCHAR(255) NOT NULL,
+         msg_id VARCHAR(128) NOT NULL,
+         kind VARCHAR(32) NOT NULL DEFAULT 'message',
+         role VARCHAR(32) DEFAULT NULL,
+         reply_id VARCHAR(64) DEFAULT NULL,
+         trace_id VARCHAR(32) DEFAULT NULL,
+         msg_data LONGTEXT NOT NULL,
+         created_at DATETIME(3) NOT NULL,
+         updated_at DATETIME(3) NOT NULL,
+         UNIQUE KEY uk_session_msg (session_id, msg_id),
+         KEY idx_session_id (session_id, id)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
+  {
+    version: 8,
+    name: 'oaf-server-tool-audit-v8',
+    sql: [
+      // AF tool_audit_log 同构（V1 基线 + V17 result_state / idx_tool_created / idx_tool_call_id）：
+      // 工具调用轻量审计——每次调用 2 行（TOOL_CALL_START + TOOL_RESULT_END），运营监控的数据源
+      `CREATE TABLE IF NOT EXISTS tool_audit_log (
+         id BIGINT AUTO_INCREMENT PRIMARY KEY,
+         session_id VARCHAR(255) NOT NULL,
+         tool_name VARCHAR(255) NOT NULL,
+         tool_call_id VARCHAR(64) DEFAULT NULL,
+         state VARCHAR(32) DEFAULT NULL,
+         result_state VARCHAR(32) DEFAULT NULL,
+         payload_json MEDIUMTEXT,
+         created_at DATETIME(3) NOT NULL,
+         KEY idx_session (session_id, id),
+         KEY idx_created_at (created_at),
+         KEY idx_tool_created (tool_name, created_at),
+         KEY idx_tool_call_id (tool_call_id)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
+  {
+    version: 9,
+    name: 'oaf-server-confirm-key-v9',
+    sql: [
+      // AF V7：confirm_context 多行化——confirm_key 本地 HITL 恒 'local'，远程确认行 'task:{task_id}' 独立 TTL
+      // （运营监控的待确认判据按 confirm_key 分档）。主键演进到 (session_id, confirm_key) 随 HITL/A2A 阶段接入
+      "ALTER TABLE confirm_context ADD COLUMN confirm_key VARCHAR(191) NOT NULL DEFAULT 'local' AFTER session_id",
+      // AF V1 基线的 created_at 索引：待确认扫描与过期清理走它
+      'ALTER TABLE confirm_context ADD KEY idx_created_at (created_at)',
+      // 会话标题列宽对齐 AF session_user.remark（VARCHAR(512)）
+      "ALTER TABLE session_user MODIFY COLUMN title VARCHAR(512) NOT NULL DEFAULT ''",
+    ],
+  },
 ];
 
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
@@ -224,6 +287,79 @@ function observeStream(stream, record) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const isJavaBlank = (value) => value == null || /^[ \t\n\u000b\f\r]*$/.test(String(value));
+// Spring 的 @RequestParam 解析口径（AF 实测；GlobalExceptionHandler 对类型不匹配无专门处理 → 兜底 500 internal_error）：
+// - 缺失或空串：取 defaultValue；无默认值的包装类型为 null
+// - 仅含空白：包装类型（Integer / Long）转换得 null，同上；基本类型（int / boolean）落不到默认值 → 500
+// - 数字：去掉全部空白后按十进制解析（另认 Integer.decode 的 0x / # 十六进制）；越出取值范围即类型不匹配
+// - 布尔：true/on/yes/1 与 false/off/no/0（不分大小写，两端空白不计）
+const JAVA_WS_CHARS = '\\u0009-\\u000D\\u001C-\\u001F\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000';
+const JAVA_WS_ALL = new RegExp(`[${JAVA_WS_CHARS}]`, 'g');
+const INT_RANGE = [-2147483648n, 2147483647n];
+const LONG_RANGE = [-9223372036854775808n, 9223372036854775807n];
+const BOOL_WORDS = new Map([['true', true], ['on', true], ['yes', true], ['1', true], ['false', false], ['off', false], ['no', false], ['0', false]]);
+const typeMismatch = (type) => {
+  throw new TypeError(`Failed to convert value of type 'java.lang.String' to required type '${type}'`);
+};
+const queryRaw = (q, name) => (q.has(name) ? q.get(name) : null);
+const isWhitespaceOnly = (raw) => raw !== '' && raw.replace(JAVA_WS_ALL, '') === '';
+const springNumber = (raw, type, [min, max]) => {
+  const compact = raw.replace(JAVA_WS_ALL, '');
+  const hex = /^([+-]?)(?:0[xX]|#)([0-9a-fA-F]+)$/.exec(compact);
+  let n;
+  if (hex) n = (hex[1] === '-' ? -1n : 1n) * BigInt(`0x${hex[2]}`);
+  else if (/^[+-]?\d+$/.test(compact)) n = BigInt(compact);
+  else typeMismatch(type);
+  if (n < min || n > max) typeMismatch(type);
+  return Number(n);
+};
+/** 包装类型 Long（无默认值）：缺失 / 空串 / 仅空白 → null。 */
+const queryLong = (q, name) => {
+  const raw = queryRaw(q, name);
+  return raw == null || raw === '' || isWhitespaceOnly(raw) ? null : springNumber(raw, 'java.lang.Long', LONG_RANGE);
+};
+/** 基本类型 int + defaultValue：缺失 / 空串取默认值；仅空白是类型不匹配。 */
+const queryInt = (q, name, dflt) => {
+  const raw = queryRaw(q, name);
+  return raw == null || raw === '' ? dflt : springNumber(raw, 'int', INT_RANGE);
+};
+/** 包装类型 Integer + defaultValue：仅空白视同缺失。 */
+const queryInteger = (q, name, dflt) => {
+  const raw = queryRaw(q, name);
+  return raw == null || raw === '' || isWhitespaceOnly(raw) ? dflt : springNumber(raw, 'java.lang.Integer', INT_RANGE);
+};
+/** 基本类型 boolean + defaultValue（StringToBooleanConverter：Java trim 后不分大小写）。 */
+const queryBool = (q, name, dflt) => {
+  const raw = queryRaw(q, name);
+  if (raw == null || raw === '') return dflt;
+  const hit = BOOL_WORDS.get(raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').toLowerCase());
+  if (hit === undefined) typeMismatch('boolean');
+  return hit;
+};
+/** 路径段通配：匹配任意非空段。 */
+const KEY = Symbol('key');
+/**
+ * /threads/{sid}/** 的映射表（AF ThreadController / SessionStreamController / ConfirmController / SessionContextController）：
+ * 路径形态 → { 方法: handler 名 }。方法不在表内 = 映射存在但方法不支持。
+ */
+const THREAD_ROUTES = [
+  [[], { GET: 'handleThreadDetail', PATCH: 'handlePatchThread', DELETE: 'handleDeleteThread' }],
+  [['history'], { GET: 'handleHistory' }],
+  [['llm-calls'], { GET: 'handleLlmCalls' }],
+  [['status'], { GET: 'handleStatus' }],
+  [['subscribe'], { GET: 'handleSubscribe' }],
+  [['stop'], { POST: 'handleStop' }],
+  [['confirm'], { POST: 'handleConfirmSync' }],
+  [['confirm-stream'], { POST: 'handleConfirmStream' }],
+  [['context'], { POST: 'handleContextInject', GET: 'handleContextList' }],
+  [['context', KEY], { DELETE: 'handleContextRemove' }],
+];
+/** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
+const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export']);
+/**
+ * 会话消息轨的行键：对话链路的槽位键 `{会话 id}:{会话内部 id}`（AF Channel 形态 `{peer}:{gw-key}`，
+ * 与 agent_state 的槽位键同值）；读取 / 删除走 5 形谓词，按会话 id 的任一分量都能命中。
+ */
+const archiveKeyOf = (rt) => `${rt.sessionId}:${rt.threadId}`;
 /** 直返结果是否可呈现（AF DirectReturnMcpTool）：有任一非文本块，或有任一非空文本块。 */
 const isPresentable = (blocks) => !Array.isArray(blocks) || blocks.some((b) => b?.type !== 'text' || !isJavaBlank(b?.text));
 
@@ -255,6 +391,36 @@ class SessionStore {
     );
   }
 
+  /**
+   * 会话标题 / 模型绑定（AF SessionUserStore.upsertColumn）：UPDATE 命中即返回；0 行（PATCH 打向未知会话）
+   * 补建占位行，并发插入竞态由 ON DUPLICATE KEY 兜住（以已存在行为准，仅补该列）。失败只告警。
+   */
+  async upsertColumn(sessionId, column, [[updateSql, updateParams], [insertSql, insertParams]]) {
+    try {
+      const [result] = await this.pool.query(updateSql, updateParams);
+      if (Number(result?.affectedRows ?? 0) > 0) return;
+      await this.pool.query(insertSql, insertParams);
+    } catch (err) {
+      console.warn(`SessionUserStore: upsert ${column} failed for sid=${sessionId}: ${err?.message ?? err}`);
+    }
+  }
+
+  async upsertTitle(sessionId, title) {
+    await this.upsertColumn(sessionId, 'title', [
+      ["UPDATE session_user SET title = ?, title_source = 'manual', updated_at = NOW(3) WHERE session_id = ?", [title, sessionId]],
+      ["INSERT INTO session_user (session_id, user_id, title, title_source, created_at, updated_at) VALUES (?, ?, ?, 'manual', NOW(3), NOW(3)) "
+        + 'ON DUPLICATE KEY UPDATE title = VALUES(title), title_source = VALUES(title_source), updated_at = NOW(3)', [sessionId, PLACEHOLDER_USER, title]],
+    ]);
+  }
+
+  async upsertModel(sessionId, model) {
+    await this.upsertColumn(sessionId, 'model', [
+      ['UPDATE session_user SET model = ?, updated_at = NOW(3) WHERE session_id = ?', [model, sessionId]],
+      ['INSERT INTO session_user (session_id, user_id, model, created_at, updated_at) VALUES (?, ?, ?, NOW(3), NOW(3)) '
+        + 'ON DUPLICATE KEY UPDATE model = VALUES(model), updated_at = NOW(3)', [sessionId, PLACEHOLDER_USER, model]],
+    ]);
+  }
+
   async getSessionUser(sessionId) {
     const [rows] = await this.pool.query(
       'SELECT session_id, user_id, title, model, title_source, updated_at FROM session_user WHERE session_id = ?',
@@ -263,21 +429,42 @@ class SessionStore {
     return rows[0];
   }
 
-  /** 会话列表（AF：按 userId 过滤取 session_user 的行；无过滤返回全部）。 */
+  /** 会话在状态轨（dsh 会话日志，AF agent_state 的对位）上的最近写入时间；无记录为 null。 */
+  async latestStateTime(sessionId) {
+    const [rows] = await this.pool.query('SELECT MAX(created_at) AS updated_at FROM dsh_session_log WHERE session_id = ?', [sessionId]);
+    return rows[0]?.updated_at ?? null;
+  }
+
+  /**
+   * 会话列表（AF ThreadController.listThreads）：session_user 驱动、不限条数；指定 userId 时按 user_id 过滤，
+   * 输出的 user_id 是规范化后的请求者。排序 / 展示的 updated_at 取 su.updated_at 与状态轨最近写入时间的较大者
+   * （续聊后立即靠前）。查询失败只告警并回已取到的空列表。
+   */
   async listSessions(userId) {
     const filtered = Boolean(userId);
-    const [rows] = await this.pool.query(
-      `SELECT session_id, user_id, title, model, updated_at FROM session_user ${filtered ? 'WHERE user_id = ?' : ''} ORDER BY updated_at DESC LIMIT 200`,
-      filtered ? [userId] : [],
-    );
-    return rows.map((r) => ({
-      session_id: r.session_id,
-      thread_id: threadIdOf(r.session_id),
-      user_id: r.user_id,
-      title: r.title ?? '',
-      model: r.model ?? '',
-      updated_at: formatUtcDateTime(r.updated_at),
-    }));
+    try {
+      const [rows] = await this.pool.query(
+        'SELECT t.* FROM (SELECT su.session_id, su.user_id, su.title, su.model, su.created_at, su.updated_at, '
+        + '(SELECT MAX(l.created_at) FROM dsh_session_log l WHERE l.session_id = su.session_id) AS state_updated_at '
+        + `FROM session_user su ${filtered ? 'WHERE su.user_id = ? ' : ''}) t `
+        + 'ORDER BY GREATEST(t.updated_at, COALESCE(t.state_updated_at, t.created_at)) DESC',
+        filtered ? [userId] : [],
+      );
+      return rows.map((r) => {
+        const updatedAt = Math.max(utcDateTimeToMs(r.updated_at), utcDateTimeToMs(r.state_updated_at ?? r.created_at));
+        return {
+          session_id: r.session_id,
+          thread_id: threadIdOf(r.session_id),
+          user_id: filtered ? userId : r.user_id,
+          title: r.title ?? '',
+          model: r.model ?? '',
+          updated_at: formatUtcDateTime(new Date(updatedAt)),
+        };
+      });
+    } catch (err) {
+      console.warn(`List threads failed: ${err?.message ?? err}`);
+      return [];
+    }
   }
 
   /** 级联删除；返回受影响行数（AF deleteThread 的 rows_affected）。 */
@@ -569,6 +756,14 @@ class OafServerService extends Service {
     this.eventStore = undefined;
     /** 排队 turn 意图（/status 在首个事件落下前据此暴露 reply_id） */
     this.intent = undefined;
+    /** 会话消息轨（session_message 归档：history 合并视图 / 运营监控的数据源） */
+    this.archive = undefined;
+    /** 工具调用轻量审计（tool_audit_log：运营监控的数据源） */
+    this.audit = undefined;
+    /** 会话保留期清理（每天 03:00） */
+    this.cleanup = undefined;
+    /** 运营监控（/debug/monitor/*） */
+    this.monitor = undefined;
     this.lease = new TurnLeaseStore();
     this.stops = new TurnStopStore();
     this.runtimes = new Map();
@@ -600,6 +795,10 @@ class OafServerService extends Service {
       heartbeatIntervalSeconds: Number(process.env.AGENT_SSE_HEARTBEAT_SECONDS ?? 20),
       // AGENT_TURN_STOP_ENABLED=false：/stop 回 503、属主不轮询（行为回退「只能断流」，AF 同款开关）
       turnStopEnabled: !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_TURN_STOP_ENABLED ?? 'true').trim().toLowerCase()),
+      // AGENT_HISTORY_ARCHIVE_ENABLED=false：history 仅走当前节点（现状行为），不读会话消息轨
+      historyArchiveEnabled: !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_HISTORY_ARCHIVE_ENABLED ?? 'true').trim().toLowerCase()),
+      // AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS：history 里单个工具结果保留的最大字符数（<= 0 不截断）
+      historyToolOutputMaxChars: Number(process.env.AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS ?? 8000),
     };
   }
 
@@ -616,6 +815,8 @@ class OafServerService extends Service {
     this.pool = createPool(poolOpts);
     await migrate(this.pool, MIGRATIONS, 'oaf_schema_version_oaf_server');
     this.store = new SessionStore(this.pool);
+    this.archive = new SessionMessageStore(this.pool);
+    this.audit = new ToolAuditStore(this.pool);
     this.intent = new TurnIntentStore(this.pool);
     this.contextStore = new SessionContextStore(this.pool);
     await this.initEventStore();
@@ -638,9 +839,36 @@ class OafServerService extends Service {
     if (!this.memoryEnabled()) console.info('Memory fully disabled (agent.harness.memory-enabled=false)');
     this.ctx.oafTools.sessionUserOf = (sessionId) => this.runtimes.get(String(sessionId))?.userId ?? null;
     this.mountRoutes(this.ctx.webServer);
+    // 会话保留期清理：每天 03:00（AF @Scheduled cron "0 0 3 * * ?"）
+    this.cleanup = new SessionCleanupService({
+      pool: this.pool,
+      audit: this.audit,
+      runtimes: this.runtimes,
+      hooks: {
+        // 内存里超期未活动的会话运行时：释放 agent 句柄（下次对话按会话日志续接）
+        evictRuntime: async (rt) => {
+          const scoped = rt.scopedToolDisposers ?? [];
+          rt.scopedToolDisposers = [];
+          for (const dispose of scoped) dispose();
+          await rt.handle?.dispose?.().catch(() => {});
+        },
+      },
+    });
+    this.cleanup.start();
+    // 运营监控：待确认判据与确认上下文清理同一 TTL（AF confirmContextStore.ttl()）
+    this.monitor = new MonitorService({
+      pool: this.pool,
+      confirmTtlSeconds: this.cleanup.config.confirmTtlMinutes * 60,
+      stageProgressEnabled: () => this.stageProgressEnabled(),
+    });
   }
 
   async [Service.dispose]() {
+    this.cleanup?.stop();
+    if (this.audit) {
+      await this.audit.flush().catch(() => {});
+      this.audit.close();
+    }
     this.redis?.conn?.close();
     await this.pool?.end?.().catch(() => {});
   }
@@ -725,6 +953,13 @@ class OafServerService extends Service {
         externalPrefix: null,
         /** 本会话的直返留痕：callId → { blocks, lastCallId }（每轮起始从 direct_return 表读出；模型侧回喂与 history 共用） */
         directReturns: new Map(),
+        /** 会话消息轨的待写记录（节点 → 归档行；下一宏任务合并落库，turn 收尾前强制刷出） */
+        archiveQueue: [],
+        archiveFlushScheduled: false,
+        /** 本轮工具调用 → 产出它的助手消息节点（挂起确认 / 结果落地时回写调用状态） */
+        callNodes: new Map(),
+        /** 本轮用户消息携带的上传文件 id（turn 起始归档时写进节点 metadata） */
+        pendingFileIds: [],
         writers: new Set(),
         writeChain: undefined,
       };
@@ -1201,9 +1436,11 @@ class OafServerService extends Service {
     rt.transcript?.push(event);
     // 助手消息先于工具派发落日志：本步的调用集在这里登记，直返的整批判定据此进行
     if (event.type === 'assistant/message') this.beginDirectStep(rt.turnState, event);
+    await this.archiveEvent(rt, event);
     const s = rt.turnState;
+    let frames = [];
     if (s && rt.turnOpen) {
-      const frames = settledEventFrames(s, event);
+      frames = settledEventFrames(s, event);
       if (event.type === 'turn/end' && (rt.terminalEmitted || rt.asking)) {
         // 源流已以 error 终态收尾、或挂起段已以 AGENT_END 收尾：这里只做清理，不再出帧
       } else if (event.type === 'turn/end' && rt.stopRequested) {
@@ -1229,7 +1466,29 @@ class OafServerService extends Service {
       const text = textOfBlocks(event.data?.message?.content);
       if (text) rt.lastAssistantText = text;
     }
+    this.auditEvent(rt, event, frames);
     if (event.type === 'turn/end' && rt.turnOpen) await this.endTurn(rt);
+  }
+
+  /**
+   * 工具调用审计（AF ToolCallObservabilityMiddleware）：每次调用 2 行——助手消息里的每个工具调用在派发前落
+   * TOOL_CALL_START（挂起确认的调用也在此时落，批准后的恢复轮不重复）；结果落地时落 TOOL_RESULT_END
+   * （result_state success / error，payload 是结果帧的序列化载荷）。
+   */
+  auditEvent(rt, event, frames = []) {
+    const d = event.data ?? {};
+    if (event.type === 'assistant/message') {
+      for (const block of Array.isArray(d.message?.content) ? d.message.content : []) {
+        if (block?.type === 'tool-call') this.audit.record(rt.sessionId, String(block.name ?? ''), String(block.id ?? ''), 'TOOL_CALL_START');
+      }
+    } else if (event.type === 'tool/result') {
+      // END 行：payload 是结果帧的序列化载荷；帧未产出时（源流已终态）落最小载荷
+      const callId = String(d.message?.toolCallId ?? '');
+      const success = resultStateOf(d) === 'success';
+      const end = frames.find((f) => f.type === 'TOOL_RESULT_END' && f.toolCallId === callId);
+      const name = String(end?.toolCallName ?? rt.turnState?.toolNames?.get(callId) ?? '');
+      this.audit.record(rt.sessionId, name, callId, 'TOOL_RESULT_END', success ? 'success' : 'error', JSON.stringify(end ?? { type: 'TOOL_RESULT_END', toolCallId: callId, toolCallName: name, state: success ? 'success' : 'error' }));
+    }
   }
 
   /**
@@ -1245,6 +1504,9 @@ class OafServerService extends Service {
     const writers = [...rt.writers];
     await (rt.writeChain ?? Promise.resolve());
     await this.eventStore.finishTurn(rt.sessionId).catch((err) => console.error('[oaf-server] finishTurn:', err));
+    // 会话消息轨先于放锁刷完：流收尾后立刻读 history，归档行须已齐（否则整段只是 state 尾部）
+    await this.flushArchive(rt);
+    rt.callNodes.clear();
     this.stops.consume(rt.sessionId, rt.turnId);
     // 意图行先于放锁清理：否则放锁后的一瞬 /status 会把「意图仍在」读成排队中的 working
     await this.intent.clear(rt.sessionId, rt.turnId);
@@ -1315,7 +1577,89 @@ class OafServerService extends Service {
     rt.terminalEmitted = true;
     const turnId = rt.turnId;
     await this.emitFrames(rt, [{ type: 'error', id: newEventId(), session_id: sessionId, error: message, replyId: turnId, turnId }]);
+    // 失败留痕（AF ChatStreamController.recordTurnError）：刷新后 history 可见「本次执行失败：…」，不再只剩孤儿提问
+    await this.archive.archiveTurnError(sessionId, turnId, `⚠️ 本次执行失败：${maskSensitiveText(message).slice(0, 500)}`);
     await this.endTurn(rt);
+  }
+
+  // ── 会话消息轨（session_message 归档）──
+
+  /**
+   * 会话事件 → 消息节点 → 会话消息轨（AF SessionMessageArchiveStateStore 的 write-through + TurnInputArchiveMiddleware）。
+   * - 用户消息（turn 起始归档）：带本轮 reply_id 锚点与上传文件 id，立即落库——turn 执行中 history 即可见提问；
+   * - 助手 / 工具消息：事件落地即不可变，进队列异步合并写入；调用节点留下引用，结果落地时回写调用状态
+   *   （AF ToolCallState：执行完成 FINISHED；人工拒绝保持 ASKING）。
+   */
+  async archiveEvent(rt, event) {
+    const d = event.data ?? {};
+    if (!['user/message', 'assistant/message', 'tool/result'].includes(event.type)) return;
+    const userInput = event.type === 'user/message';
+    if (userInput && d.source?.kind != null && d.source.kind !== 'user') return;
+    const nodes = historyNodes([event], {
+      sessionId: rt.sessionId,
+      userName: rt.userId ?? '',
+      agentName: this.loaderAgentName(),
+      directReturns: rt.directReturns,
+      turnReplyIdOf: userInput ? () => (rt.turnOpen ? rt.turnId : null) : null,
+      fileIdsOf: userInput ? () => rt.pendingFileIds : null,
+    });
+    if (nodes.length === 0) return;
+    if (userInput) {
+      rt.pendingFileIds = [];
+      await this.flushArchive(rt, archiveRecords(nodes));
+      return;
+    }
+    const [node] = nodes;
+    if (event.type === 'tool/result') {
+      const callId = d.message?.toolCallId;
+      // 整批直返成功：SDK 短路，原文另成一条收尾消息（挂在最后一笔直返结果之后）
+      const direct = rt.directReturns.get(callId);
+      if (direct?.lastCallId && direct.lastCallId === callId) nodes.push(directClosingNode(rt.sessionId, this.loaderAgentName(), direct));
+      // 调用有了终态：回写调用节点的调用状态（执行完成 finished；人工拒绝保持 asking）
+      const owner = rt.callNodes.get(callId);
+      const use = owner?.content.find((b) => b.type === 'tool_use' && b.id === callId);
+      if (use && ['success', 'error'].includes(node.content[0].state) && use.state !== 'finished') {
+        use.state = 'finished';
+        rt.archiveQueue.push(...archiveRecords([owner]));
+      }
+    } else {
+      for (const block of node.content) if (block.type === 'tool_use') rt.callNodes.set(block.id, node);
+    }
+    rt.archiveQueue.push(...archiveRecords(nodes));
+    this.scheduleArchiveFlush(rt);
+  }
+
+  /** 下一宏任务合并写入在途的归档记录（同一事件簇只落一次库）。 */
+  scheduleArchiveFlush(rt) {
+    if (rt.archiveFlushScheduled) return;
+    rt.archiveFlushScheduled = true;
+    setImmediate(() => {
+      rt.archiveFlushScheduled = false;
+      this.flushArchive(rt).catch((err) => console.error(`[oaf-server] archive flush failed (sid=${rt.sessionId}):`, err));
+    });
+  }
+
+  /** 刷出在途的归档记录（extra 随本批写入）；turn 收尾前强制调用。 */
+  async flushArchive(rt, extra = []) {
+    const records = rt.archiveQueue.splice(0).concat(extra);
+    if (records.length === 0) return;
+    await this.archive.archiveBatch(archiveKeyOf(rt), records);
+  }
+
+  /**
+   * 存量会话补档：会话消息轨里一行都没有而事件日志已有对话（本功能上线前的会话 / 归档写入曾整体失败）时，
+   * 把已有节点补写进归档轨（无归属锚点，reply_id 由 Redis 顺序兜底）。
+   */
+  async backfillArchive(rt) {
+    try {
+      if (await this.archive.hasArchive(archiveKeyOf(rt))) return;
+      const events = await this.readSessionEvents(rt.sessionId);
+      if (events.length === 0) return;
+      await this.directReturnsOf(rt);
+      await this.flushArchive(rt, archiveRecords(historyNodes(events, this.historyNodeOpts(rt.sessionId, { userName: rt.userId, directReturns: rt.directReturns }))));
+    } catch (err) {
+      console.warn(`[oaf-server] backfill archive skipped (sid=${rt.sessionId}): ${err?.message ?? err}`);
+    }
   }
 
   // ── 队列与租约（AF ChatStreamController）──
@@ -1413,6 +1757,7 @@ class OafServerService extends Service {
     }
 
     rt.turnId = replyId;
+    rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
@@ -1424,6 +1769,9 @@ class OafServerService extends Service {
     try {
       await this.store.upsertSessionUser(sessionId, userId);
       await this.directReturnsOf(rt);
+      await this.backfillArchive(rt);
+      rt.callNodes.clear();
+      rt.pendingFileIds = [...fileIds];
       // beginTurn：seq 计数器从流顶端播种（必须在拿到租约之后）
       await this.eventStore.seedSeq(sessionId);
       rt.workspace = await this.workspaceFor(sessionId);
@@ -1534,6 +1882,8 @@ class OafServerService extends Service {
         // 恢复段兜底摘要登记 + ASKING 态先置位（subscribe/状态面在此窗口可见挂起）
         rt.turnState.resumeSummaries.add(callId);
         rt.asking = true;
+        // 会话消息轨：该调用所在的助手消息回写 ASKING 态 + confirm replyId 锚点（history 的恢复段据此开新轮）
+        this.markAskingNode(rt, callId, replyId);
         // 挂起段收尾不发兜底小结（AF StageProgressTracker.awaitingConfirm）
         if (rt.turnState) rt.turnState.awaitingConfirm = true;
         // ask 段帧序（api-thread-spec/frame-mapping 契约 v2，4db16ba+）：
@@ -1586,6 +1936,7 @@ class OafServerService extends Service {
     if (!token) return null;
     const prev = rt.turnState;
     rt.turnId = turnId;
+    rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.turnOpen = true;
     rt.terminalEmitted = false;
@@ -1656,40 +2007,86 @@ class OafServerService extends Service {
 
   // ── history 构建（从 dsh 会话事件日志派生，设计 §4.3 事件溯源）──
 
-  /**
-   * GET /threads/{sid}/history 的消息视图：dsh 会话日志 → AF StateDataParser.toRoleContentList 的形状
-   * （纯函数 history-view.js）。直返留痕与挂起确认一并带上：直返那笔结果是占位文案 + 一条带
-   * generate_reason 的收尾消息，挂起中的调用记 asking。
-   */
-  async buildHistory(sessionId) {
-    let events = [];
+  /** dsh 会话日志（先等本副本在途的后台写入落库：流刚收尾就来读时，日志的最后几条可能还在提交中）。 */
+  async readSessionEvents(sessionId) {
     try {
-      // 先等本副本在途的后台写入落库：流刚收尾就来读时，会话日志的最后几条可能还在提交中
       await this.ctx.sessionPersistence.settle?.(sessionId);
       const handle = await this.ctx.sessionPersistence.open(sessionId, 'read');
       try {
-        const { events: evts } = await handle.read(0);
-        events = evts;
+        const { events } = await handle.read(0);
+        return events;
       } finally {
         await handle.close().catch(() => {});
       }
     } catch {
-      events = [];
+      return [];
     }
-    const rt = this.runtimes.get(sessionId);
-    const [row, pending, directReturns] = await Promise.all([
+  }
+
+  /** state 消息节点的派生参数（history 读取与补档共用）。 */
+  historyNodeOpts(sessionId, { userName = '', directReturns = new Map(), askingCalls = new Set() } = {}) {
+    return { sessionId, userName, agentName: this.loaderAgentName(), directReturns, askingCalls };
+  }
+
+  /**
+   * GET /threads/{sid}/history 的消息视图（AF ThreadController.putHistoryMessages）：归档开启时返回
+   * 双源合并视图——会话消息轨的归档行为时间线基底（beforeId 游标翻页），state（dsh 会话日志的当前节点）
+   * 里未归档的独有消息在首页末尾合入；includeArchived=false 退回仅 state 的现状行为。
+   * 直返留痕与挂起确认一并带上：直返那笔结果是占位文案 + 一条带 generate_reason 的收尾消息，挂起中的调用记 asking。
+   * @returns {Promise<{messages: object[], hasMore: boolean, nextBeforeId: number|null}>}
+   */
+  async buildHistory(sessionId, { includeArchived = true, beforeId = null, limit = DEFAULT_HISTORY_LIMIT } = {}) {
+    const [events, row, pending, directReturns, replyIds] = await Promise.all([
+      this.readSessionEvents(sessionId),
       this.store.getSessionUser(sessionId).catch(() => undefined),
       this.pendingConfirmOf(sessionId).catch(() => null),
-      rt ? this.directReturnsOf(rt) : this.loadDirectReturns(sessionId).then((entries) => new Map(entries)).catch(() => new Map()),
+      this.loadDirectReturns(sessionId).then((entries) => new Map(entries)).catch(() => new Map()),
+      this.eventStore.findReplyIds(sessionId).catch(() => null), // 读不到时为 null：仅锚点生效
     ]);
-    return buildHistoryView(events, {
-      sessionId,
+    const view = {
+      toolOutputMaxChars: this.config.historyToolOutputMaxChars ?? TOOL_OUTPUT_MAX_CHARS,
+      stageProgressEnabled: this.stageProgressEnabled(),
+      replyIds,
+    };
+    const rt = this.runtimes.get(sessionId);
+    // 本副本内存里的直返留痕可能尚未落表（写入是 fire-and-forget）：以内存为准合并
+    if (rt?.directReturns?.size) for (const [k, v] of rt.directReturns) directReturns.set(k, v);
+    const stateNodes = historyNodes(events, this.historyNodeOpts(sessionId, {
       userName: row?.user_id ?? rt?.userId ?? '',
-      agentName: this.loaderAgentName(),
-      stageEnabled: this.stageProgressEnabled(),
       directReturns,
       askingCalls: new Set((pending?.tools ?? []).map((t) => t.tool_call_id)),
-    });
+    }));
+    if (!(includeArchived && this.config.historyArchiveEnabled)) return stateOnlyView(stateNodes, view);
+    const archived = await (async () => {
+      const page = await this.archive.findPage(sessionId, beforeId, limit > 0 ? limit + 1 : 0);
+      // 过滤用**全会话**归档集而非当前页：深翻页只走归档行，不查
+      const allArchivedIds = beforeId == null ? await this.archive.findAllMsgIds(sessionId) : new Set();
+      return { page, allArchivedIds };
+    })().catch(() => null);
+    // fail-soft：归档查询故障降级为仅 state
+    if (!archived) return stateOnlyView(stateNodes, view);
+    try {
+      return mergeHistory({
+        ...view,
+        beforeId,
+        limit,
+        stateNodes,
+        allArchivedIds: archived.allArchivedIds,
+        rows: archived.page.map((r) => ({ id: r.id, msg_id: r.msgId, reply_id: r.replyId, trace_id: r.traceId, msg_data: r.msgJson, created_at: r.createdAt })),
+      });
+    } catch {
+      return stateOnlyView(stateNodes, view);
+    }
+  }
+
+  /** 挂起确认：调用所在的助手消息节点回写 ASKING 态与 confirm replyId 锚点，随本段收尾落库。 */
+  markAskingNode(rt, callId, replyId) {
+    const node = rt.callNodes.get(callId);
+    const use = node?.content.find((b) => b.type === 'tool_use' && b.id === callId);
+    if (!use) return;
+    use.state = 'asking';
+    node.metadata = { ...(node.metadata ?? {}), [METADATA_CONFIRM_REQUEST_REPLY_ID]: replyId };
+    rt.archiveQueue.push(...archiveRecords([node]));
   }
 
   /** 未消费的 confirm_context 行 → history / status 的 pendingConfirm（AF PendingConfirm 同形）。 */
@@ -1715,30 +2112,35 @@ class OafServerService extends Service {
 
   mountRoutes(web) {
     // 统一分发：URI 含 ; 被拒（Spring 防火墙，不进任何 handler）；handler 抛错走统一错误信封
+    // methods：映射存在但方法不支持 → 500 internal_error（AF 无专门处理）；HEAD 视同 GET
     const register = (route) => this.ctx.effect(() => web.register({
       ...route,
-      handler: (req, res) => this.dispatch(route.handler, req, res),
+      handler: (req, res) => this.dispatch(() => this.guardMethod(route, req, res), req, res),
     }));
 
-    register({ kind: 'exact', path: '/health', handler: (req, res) => this.handleHealth(req, res) });
+    register({ kind: 'exact', path: '/health', methods: ['GET'], handler: (req, res) => this.handleHealth(req, res) });
     // GET / = 服务信息（AF InfoController）；POST / = A2A JSON-RPC（endpoints.jsonrpc = '/'）
     register({
       kind: 'exact',
       path: '/',
+      methods: ['GET', 'POST'],
       handler: (req, res) => (req.method === 'POST' ? this.handleA2A(req, res) : this.handleRoot(req, res)),
     });
-    register({ kind: 'exact', path: '/metadata', handler: (req, res) => this.handleMetadata(req, res) });
-    register({ kind: 'exact', path: '/system-prompt', handler: (req, res) => this.handleSystemPrompt(req, res) });
-    register({ kind: 'exact', path: '/.well-known/agent-card.json', handler: (req, res) => this.handleAgentCard(req, res) });
-    register({ kind: 'exact', path: '/tools', handler: (req, res) => this.handleTools(req, res) });
-    register({ kind: 'exact', path: '/mcp', handler: (req, res) => sendJson(res, 200, this.mcpSummaries()) });
+    register({ kind: 'exact', path: '/metadata', methods: ['GET'], handler: (req, res) => this.handleMetadata(req, res) });
+    register({ kind: 'exact', path: '/system-prompt', methods: ['GET'], handler: (req, res) => this.handleSystemPrompt(req, res) });
+    register({ kind: 'exact', path: '/.well-known/agent-card.json', methods: ['GET'], handler: (req, res) => this.handleAgentCard(req, res) });
+    register({ kind: 'exact', path: '/tools', methods: ['GET'], handler: (req, res) => this.handleTools(req, res) });
+    register({ kind: 'exact', path: '/mcp', methods: ['GET'], handler: (req, res) => sendJson(res, 200, this.mcpSummaries()) });
     register({ kind: 'exact', path: '/skills', handler: (req, res) => sendJson(res, 200, this.ctx.oafLoader?.skills ?? []) });
 
-    // 唯一对话入口
-    register({ kind: 'exact', path: '/threads/chat', handler: (req, res) => this.handleChat(req, res) });
+    // 唯一对话入口；非 POST 落到 /threads/{sessionId}（sessionId = "chat"），与 Spring 的映射选择一致
+    register({ kind: 'exact', path: '/threads/chat', handler: (req, res) => (req.method === 'POST' ? this.handleChat(req, res) : this.handleThreads(req, res)) });
 
     // /threads/{sid}/** 与 /threads 列表
     register({ kind: 'prefix', path: '/threads', handler: (req, res) => this.handleThreads(req, res) });
+
+    // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
+    register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
 
     register({ kind: 'exact', path: '/files/upload', handler: (req, res) => this.handleFileUpload(req, res) });
     register({ kind: 'prefix', path: '/files', handler: (req, res) => this.handleFileDownload(req, res) });
@@ -1753,6 +2155,13 @@ class OafServerService extends Service {
     }));
   }
 
+  /** 路由的方法白名单：映射存在但方法不支持 → 500 internal_error（Spring 无专门 @ExceptionHandler）；HEAD 视同 GET。 */
+  guardMethod(route, req, res) {
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    if (route.methods && !route.methods.includes(method)) throw internalError();
+    return route.handler(req, res);
+  }
+
   async dispatch(handler, req, res) {
     try {
       if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
@@ -1763,6 +2172,46 @@ class OafServerService extends Service {
         return;
       }
       sendHttpError(res, err);
+    }
+  }
+
+  // ── 运营监控（AF DebugApiController：GET /debug/monitor/*）──
+
+  /** 五个监控端点。范围参数 userId / from / to 原样透传（空串 = 不限）；SQL 异常由服务层回 fail-soft 响应体。 */
+  async handleDebugMonitor(req, res) {
+    const path = requestPath(req);
+    const name = path.startsWith('/debug/monitor/') ? path.slice('/debug/monitor/'.length) : '';
+    // 未映射的子路径：无 handler → 404（请求不进控制器）
+    if (!DEBUG_MONITOR_ENDPOINTS.has(name)) return sendNotFound(res, path);
+    const q = new URL(req.url, 'http://x').searchParams;
+    // 方法不支持 / 参数类型不匹配：AF 无专门的 @ExceptionHandler → 兜底 500 internal_error
+    if (req.method !== 'GET') throw internalError();
+    const param = (key) => (q.has(key) ? q.get(key) : null);
+    const scope = { userId: param('userId'), from: param('from'), to: param('to') };
+    switch (name) {
+      case 'overview':
+        return sendJson(res, 200, await this.monitor.overview(scope));
+      case 'tools':
+        return sendJson(res, 200, await this.monitor.tools(scope, queryInteger(q, 'limit', 50)));
+      case 'sessions':
+        return sendJson(res, 200, await this.monitor.sessions(scope, {
+          keyword: param('keyword'),
+          onlyProblem: queryBool(q, 'onlyProblem', false),
+          limit: queryInt(q, 'limit', 100),
+          offset: queryInt(q, 'offset', 0),
+        }));
+      case 'messages':
+        return sendJson(res, 200, await this.monitor.messages(scope, {
+          keyword: param('keyword'),
+          limit: queryInt(q, 'limit', 100),
+          offset: queryInt(q, 'offset', 0),
+        }));
+      default: {
+        // qa-export：原始字节 + 自定义响应头（BOM + CSV），不走 JSON
+        const out = await this.monitor.qaExport(scope, { keyword: param('keyword') });
+        res.writeHead(out.status, out.headers);
+        return res.end(out.body);
+      }
     }
   }
 
@@ -1983,32 +2432,27 @@ class OafServerService extends Service {
     const query = new URL(req.url, 'http://x').searchParams;
     const sub = requestPath(req).replace(/^\/threads\/?/, '');
     const [sidRaw, action, ...rest] = sub.split('/');
+    const path = requestPath(req);
+    // GET /threads：网关 Header 优先 > 请求参数（空白头回落参数）；两者都没有 = 全量
     if (!sidRaw) {
-      // /threads 列表：网关 Header 优先 > 请求参数；两者都没有 = 全量
-      const rawUserId = headerUserId(req) ?? query.get('userId');
+      // 尾随斜杠（/threads/）Spring 6 不再匹配 → 404
+      if (path !== '/threads') return sendNotFound(res, path.replace(/^\/+|\/+$/g, ''));
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw internalError();
+      const header = headerUserId(req);
+      const rawUserId = isJavaBlank(header) ? query.get('userId') : header;
       const userId = isJavaBlank(rawUserId) ? '' : normalizeRequester(rawUserId);
       return sendJson(res, 200, await this.store.listSessions(userId));
     }
     const sessionId = pathSessionId(sidRaw);
-    const method = req.method;
-    // 会话级上下文注入（AF SessionContextController）：PUT / GET / DELETE {key}
-    if (action === 'context' && rest.length === 1 && rest[0] !== '' && method === 'DELETE') {
-      return this.handleContextRemove(req, res, sessionId, decodeURIComponent(rest[0]));
-    }
-    if (rest.length > 0) return sendNotFound(res, requestPath(req));
-    if (action === 'context' && method === 'POST') return this.handleContextInject(req, res, sessionId);
-    if (action === 'context' && method === 'GET') return this.handleContextList(req, res, sessionId);
-    if (action === 'subscribe' && method === 'GET') return this.handleSubscribe(req, res, sessionId);
-    if (action === 'status' && method === 'GET') return this.handleStatus(req, res, sessionId);
-    if (action === 'history' && method === 'GET') return this.handleHistory(req, res, sessionId);
-    if (action === 'llm-calls' && method === 'GET') return this.handleLlmCalls(req, res, sessionId);
-    if (action === 'stop' && method === 'POST') return this.handleStop(req, res, sessionId);
-    if (action === 'confirm' && method === 'POST') return this.handleConfirmSync(req, res, sessionId);
-    if (action === 'confirm-stream' && method === 'POST') return this.handleConfirmStream(req, res, sessionId);
-    if (!action && method === 'PATCH') return this.handlePatchThread(req, res, sessionId);
-    if (!action && method === 'GET') return this.handleThreadDetail(req, res, sessionId);
-    if (!action && method === 'DELETE') return this.handleDeleteThread(req, res, sessionId);
-    return sendNotFound(res, requestPath(req));
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    // 映射存在但方法不支持 → 500 internal_error（AF 无专门处理）；未映射的子路径 → 404
+    const segments = action === undefined ? [] : [action, ...rest];
+    const route = THREAD_ROUTES.find(([shape]) => shape.length === segments.length
+      && shape.every((seg, i) => (seg === KEY ? segments[i] !== '' : seg === segments[i])));
+    if (route == null) return sendNotFound(res, path);
+    const handler = route[1][method];
+    if (!handler) throw internalError();
+    return this[handler](req, res, sessionId, ...(segments.length === 2 ? [decodeURIComponent(segments[1])] : []));
   }
 
   /** chat 入口的前置拒绝：HTTP 200 + text/event-stream，流内只有一帧 error（AF errorSSE）。 */
@@ -2334,41 +2778,56 @@ class OafServerService extends Service {
     }));
   }
 
-  /** GET /threads/{sid}/history —— 历史消息 + 待确认卡片 + 产出文件。 */
+  /** GET /threads/{sid}/history —— 归档合并视图（默认）或仅当前节点 + 待确认卡片 + 产出文件。 */
   async handleHistory(req, res, sessionId) {
     if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
-    const messages = await this.buildHistory(sessionId);
-    const pendingConfirm = await this.pendingConfirmOf(sessionId).catch(() => null);
-    const files = await this.filesOf(sessionId).catch(() => []);
+    const q = new URL(req.url, 'http://x').searchParams;
+    // 归档开启时返回压缩前的全量历史 + 压缩分隔条：includeArchived=false 退回仅当前节点的现状行为；
+    // limit（默认 200，<= 0 不分页）+ beforeId 游标翻页
+    const includeArchived = queryBool(q, 'includeArchived', true);
+    const limit = queryInt(q, 'limit', DEFAULT_HISTORY_LIMIT);
+    const beforeId = queryLong(q, 'beforeId');
+    const [history, pendingConfirm, files] = await Promise.all([
+      this.buildHistory(sessionId, { includeArchived, beforeId, limit }),
+      this.pendingConfirmOf(sessionId).catch(() => null),
+      this.filesOf(sessionId).catch(() => []),
+    ]);
     sendJson(res, 200, {
       session_id: sessionId,
       pendingConfirm: pendingConfirm ?? null,
       files,
-      hasMore: false,
-      nextBeforeId: null,
+      hasMore: history.hasMore,
+      nextBeforeId: history.nextBeforeId,
       context: await this.contextViewOf(sessionId),
-      messages,
+      messages: history.messages,
     });
   }
 
-  /** GET /threads/{sid} —— 会话元信息 + 历史首页 + pendingConfirm + 产出文件。 */
+  /** GET /threads/{sid} —— 会话元信息 + 历史首页（固定合并视图，翻页走 /history 的 beforeId）。 */
   async handleThreadDetail(req, res, sessionId) {
     if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
-    const row = await this.store.getSessionUser(sessionId).catch(() => undefined);
-    const messages = await this.buildHistory(sessionId);
-    const pendingConfirm = await this.pendingConfirmOf(sessionId).catch(() => null);
-    const files = await this.filesOf(sessionId).catch(() => []);
+    // 元信息：updated_at 取状态轨（dsh 会话日志，AF agent_state）的最近写入时间；无记录或查询失败为空串
+    const [row, stateTime, history, pendingConfirm, files] = await Promise.all([
+      this.store.getSessionUser(sessionId).catch(() => undefined),
+      this.store.latestStateTime(sessionId).catch((err) => {
+        console.warn(`getThread meta failed for ${sessionId}: ${err?.message ?? err}`);
+        return null;
+      }),
+      this.buildHistory(sessionId, { includeArchived: true, beforeId: null, limit: DEFAULT_HISTORY_LIMIT }),
+      this.pendingConfirmOf(sessionId).catch(() => null),
+      this.filesOf(sessionId).catch(() => []),
+    ]);
     sendJson(res, 200, {
       session_id: sessionId,
       user_id: row?.user_id ?? null,
       model: row?.model ?? '',
-      updated_at: row ? formatUtcDateTime(row.updated_at) : '',
+      updated_at: formatUtcDateTime(stateTime),
       pendingConfirm: pendingConfirm ?? null,
       files,
-      hasMore: false,
-      nextBeforeId: null,
+      hasMore: history.hasMore,
+      nextBeforeId: history.nextBeforeId,
       context: await this.contextViewOf(sessionId),
-      messages,
+      messages: history.messages,
     });
   }
 
@@ -2383,6 +2842,8 @@ class OafServerService extends Service {
       console.error('[oaf-server] deleteSession failed:', err);
       return 0;
     });
+    // 会话消息轨（5 形谓词级联）
+    affected += await this.archive.deleteBySession(sessionId);
     const eventKeys = await this.eventStore.deleteSession(sessionId);
     if (eventKeys >= 0) affected += eventKeys;
     affected += 1; // confirm_context 行（AF 同款近似计数）
@@ -2399,8 +2860,9 @@ class OafServerService extends Service {
       return sendHttpError(res, err);
     }
     const rt = this.runtimes.get(sessionId);
+    // 标题写入 session_user（AF updateRemark → upsertColumn：不截断；PATCH 先于首聊时补建占位行）
     if (body.title != null && !isJavaBlank(body.title)) {
-      await this.store.renameSession(sessionId, String(body.title).slice(0, 255), 'manual');
+      await this.store.upsertTitle(sessionId, String(body.title));
       if (rt) rt.manualTitle = true;
     }
     let appliedModel;
@@ -2411,13 +2873,13 @@ class OafServerService extends Service {
       }
       appliedModel = ['', 'system'].includes(modelId) ? '' : modelId;
       if (appliedModel === process.env.LLM_MODEL_ID) appliedModel = '';
-      await this.pool.query('UPDATE session_user SET model = ? WHERE session_id = ?', [appliedModel, sessionId]);
+      await this.store.upsertModel(sessionId, appliedModel);
     } else {
       appliedModel = (await this.store.getSessionUser(sessionId).catch(() => undefined))?.model;
     }
     sendJson(res, 200, {
       session_id: sessionId,
-      title: body.title != null ? body.title : '',
+      title: body.title != null ? String(body.title) : '',
       model: appliedModel != null ? appliedModel : '',
     });
   }
@@ -2808,4 +3270,4 @@ export function apply(ctx, config) {
   new OafServerService(ctx, config ?? {});
 }
 
-export { OafServerService as default };
+export { OafServerService as default, SessionStore };

@@ -12,6 +12,7 @@
     "./identity": "./lib/identity.js",
     "./json-schema": "./lib/json-schema.js",
     "./mcp-visibility": "./lib/mcp-visibility.js",
+    "./monitor": "./lib/monitor.js",
     "./package.json": "./package.json",
     "./stage-progress": "./lib/stage-progress.js",
     "./time": "./lib/time.js",
