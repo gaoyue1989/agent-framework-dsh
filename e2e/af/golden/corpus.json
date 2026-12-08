@@ -34,11 +34,13 @@
   "requests": [
     {
       "name": "root",
+      "tracked": true,
       "method": "GET",
       "path": "/"
     },
     {
       "name": "health",
+      "tracked": true,
       "method": "GET",
       "path": "/health"
     },
@@ -54,6 +56,7 @@
     },
     {
       "name": "agent-card",
+      "tracked": true,
       "method": "GET",
       "path": "/.well-known/agent-card.json"
     },
@@ -99,36 +102,43 @@
     },
     {
       "name": "threads-empty-user",
+      "tracked": true,
       "method": "GET",
       "path": "/threads?userId=oaf-golden-nobody"
     },
     {
       "name": "thread-status-unknown",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/oaf-golden-unknown/status"
     },
     {
       "name": "thread-history-unknown",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/oaf-golden-unknown/history"
     },
     {
       "name": "thread-detail-unknown",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/oaf-golden-unknown"
     },
     {
       "name": "thread-llm-calls-unknown",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/oaf-golden-unknown/llm-calls"
     },
     {
       "name": "not-found",
+      "tracked": true,
       "method": "GET",
       "path": "/oaf-golden-nope"
     },
     {
       "name": "semicolon-path",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/a;b/status",
       "scrub": [
@@ -147,11 +157,13 @@
     },
     {
       "name": "agui-disabled",
+      "tracked": true,
       "method": "GET",
       "path": "/agui/runs"
     },
     {
       "name": "thread-reserved-namespace",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/u-1/status",
       "headers": {
@@ -160,6 +172,7 @@
     },
     {
       "name": "thread-patch-unknown-model",
+      "tracked": true,
       "method": "PATCH",
       "path": "/threads/oaf-golden-patch",
       "body": {
@@ -187,6 +200,7 @@
     },
     {
       "name": "chat-blank-message",
+      "tracked": true,
       "method": "POST",
       "path": "/threads/chat",
       "body": {
@@ -202,6 +216,7 @@
     },
     {
       "name": "chat-missing-body",
+      "tracked": true,
       "method": "POST",
       "path": "/threads/chat",
       "body": {},
@@ -213,11 +228,13 @@
     },
     {
       "name": "thread-stop-unknown",
+      "tracked": true,
       "method": "POST",
       "path": "/threads/oaf-golden-unknown/stop"
     },
     {
       "name": "subscribe-unknown-thread",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/oaf-golden-unknown/subscribe?afterSeq=0",
       "sse": true,
@@ -225,6 +242,7 @@
     },
     {
       "name": "chat-plain-stream",
+      "tracked": true,
       "method": "POST",
       "path": "/threads/chat",
       "sse": true,
@@ -240,6 +258,7 @@
     },
     {
       "name": "thread-status-after-chat",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/status",
       "after": "chat-plain-stream",
@@ -253,6 +272,7 @@
     },
     {
       "name": "thread-status-after-chat-non-owner",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/status",
       "after": "chat-plain-stream",
@@ -262,6 +282,7 @@
     },
     {
       "name": "thread-status-after-chat-anonymous",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/status",
       "after": "chat-plain-stream"
@@ -314,6 +335,7 @@
     },
     {
       "name": "threads-list-after-chat",
+      "tracked": true,
       "method": "GET",
       "path": "/threads?userId=oaf-golden-user",
       "after": "chat-plain-stream",
@@ -328,6 +350,7 @@
     },
     {
       "name": "subscribe-replay",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/subscribe?afterSeq=0",
       "sse": true,
@@ -339,6 +362,7 @@
     },
     {
       "name": "subscribe-afterseq-negative",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/subscribe?afterSeq=-1",
       "sse": true,
@@ -350,6 +374,7 @@
     },
     {
       "name": "subscribe-afterseq-tail",
+      "tracked": true,
       "method": "GET",
       "path": "/threads/${run}/subscribe?afterSeq=1000000",
       "sse": true,
@@ -360,7 +385,54 @@
       }
     },
     {
+      "name": "chat-tool-echo",
+      "method": "POST",
+      "path": "/threads/chat",
+      "sse": true,
+      "headers": {
+        "X-User-Id": "${run}-user"
+      },
+      "body": {
+        "message": "[E2E:tool:echo](oaf-golden-echo)",
+        "userId": "${run}-user",
+        "sessionId": "${run}-tool"
+      },
+      "scrub": "sse-seq"
+    },
+    {
+      "name": "thread-history-after-tool",
+      "method": "GET",
+      "path": "/threads/${run}-tool/history",
+      "after": "chat-tool-echo",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      },
+      "scrub": [
+        "session_id",
+        "msg_id",
+        "reply_id"
+      ]
+    },
+    {
+      "name": "thread-llm-calls-after-tool",
+      "method": "GET",
+      "path": "/threads/${run}-tool/llm-calls",
+      "after": "chat-tool-echo",
+      "headers": {
+        "X-User-Id": "${run}-user"
+      },
+      "scrub": [
+        "session_id",
+        "timestamp",
+        "call_id",
+        "duration_ms",
+        "usage",
+        "content"
+      ]
+    },
+    {
       "name": "thread-delete-unknown",
+      "tracked": true,
       "method": "DELETE",
       "path": "/threads/oaf-golden-unknown"
     }

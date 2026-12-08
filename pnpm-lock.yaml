@@ -89,6 +89,9 @@ importers:
       '@oaf/oaf-common':
         specifier: workspace:*
         version: link:../oaf-common
+      '@oaf/oaf-contract':
+        specifier: workspace:*
+        version: link:../oaf-contract
 
   packages/oaf-tools:
     dependencies:

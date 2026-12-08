@@ -13,7 +13,8 @@
     }
   ],
   "wire": {
-    "dataSep": ""
+    "dataSep": "",
+    "skeleton": "data:<json>\n\n"
   },
   "closed": true
 }

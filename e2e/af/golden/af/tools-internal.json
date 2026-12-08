@@ -4,164 +4,8 @@
     "content-type": "application/json"
   },
   "body": {
-    "internalCount": 5,
-    "sessionTools": {
-      "tools": [
-        "echo",
-        "get_current_time",
-        "mcp__approval__confirm_application",
-        "mcp__approval__create_application",
-        "mcp__approval__get_application",
-        "mcp__approval__show_application_form",
-        "mcp__approval__submit_application",
-        "mcp__bench__bench_echo",
-        "mcp__bench__check_oaf_package",
-        "mcp__bench__create_oaf_zip",
-        "mcp__denied__get_application",
-        "mcp__order__broken_render",
-        "mcp__order__empty_render",
-        "mcp__order__lookup_order",
-        "mcp__order__notify_warehouse",
-        "mcp__order__render_chart_png",
-        "mcp__order__render_confirm_card",
-        "mcp__order__render_two_part_card",
-        "mcp__order__submit_order",
-        "present_file",
-        "present_files",
-        "present_url"
-      ],
-      "hint": "Pass these names (bare) in chat/A2A 'tools'; MCP tools also accept full name mcp__{server}__{tool}. Built-in tools are always visible and not session-controllable (disable via package deniedTools).",
-      "count": 22
-    },
-    "mcpCount": 18,
-    "sdkInternal": [
-      {
-        "name": "edit_file",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "glob_files",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "grep_files",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "list_files",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "load_skill_through_path",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "memory_get",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "memory_save",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "memory_search",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "plan_enter",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "plan_exit",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "plan_write",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "propose_skill",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "read_file",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "session_history",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "session_list",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "session_search",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "skill_manage",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "wait_async_results",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "web_fetch",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "web_search",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      },
-      {
-        "name": "write_file",
-        "source": "sdk",
-        "category": "sdk",
-        "sessionControllable": false
-      }
-    ],
+    "totalCount": 23,
+    "sdkInternalCount": 21,
     "tools": [
       {
         "name": "create_oaf_zip",
@@ -317,42 +161,198 @@
         "directReturn": true
       },
       {
+        "declared": false,
+        "category": "internal",
+        "source": "builtin",
         "name": "echo",
-        "source": "builtin",
-        "category": "internal",
-        "declared": false,
         "sessionControllable": true
       },
       {
+        "declared": false,
+        "category": "internal",
+        "source": "builtin",
         "name": "get_current_time",
-        "source": "builtin",
-        "category": "internal",
-        "declared": false,
         "sessionControllable": true
       },
       {
+        "declared": false,
+        "category": "internal",
+        "source": "builtin",
         "name": "present_file",
-        "source": "builtin",
-        "category": "internal",
-        "declared": false,
         "sessionControllable": true
       },
       {
+        "declared": false,
+        "category": "internal",
+        "source": "builtin",
         "name": "present_files",
-        "source": "builtin",
-        "category": "internal",
-        "declared": false,
         "sessionControllable": true
       },
       {
-        "name": "present_url",
-        "source": "builtin",
-        "category": "internal",
         "declared": false,
+        "category": "internal",
+        "source": "builtin",
+        "name": "present_url",
         "sessionControllable": true
       }
     ],
-    "sdkInternalCount": 21,
-    "totalCount": 23
+    "sdkInternal": [
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "edit_file",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "glob_files",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "grep_files",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "list_files",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "load_skill_through_path",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "memory_get",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "memory_save",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "memory_search",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "plan_enter",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "plan_exit",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "plan_write",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "propose_skill",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "read_file",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "session_history",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "session_list",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "session_search",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "skill_manage",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "wait_async_results",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "web_fetch",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "web_search",
+        "sessionControllable": false
+      },
+      {
+        "category": "sdk",
+        "source": "sdk",
+        "name": "write_file",
+        "sessionControllable": false
+      }
+    ],
+    "mcpCount": 18,
+    "sessionTools": {
+      "count": 22,
+      "hint": "Pass these names (bare) in chat/A2A 'tools'; MCP tools also accept full name mcp__{server}__{tool}. Built-in tools are always visible and not session-controllable (disable via package deniedTools).",
+      "tools": [
+        "echo",
+        "get_current_time",
+        "mcp__approval__confirm_application",
+        "mcp__approval__create_application",
+        "mcp__approval__get_application",
+        "mcp__approval__show_application_form",
+        "mcp__approval__submit_application",
+        "mcp__bench__bench_echo",
+        "mcp__bench__check_oaf_package",
+        "mcp__bench__create_oaf_zip",
+        "mcp__denied__get_application",
+        "mcp__order__broken_render",
+        "mcp__order__empty_render",
+        "mcp__order__lookup_order",
+        "mcp__order__notify_warehouse",
+        "mcp__order__render_chart_png",
+        "mcp__order__render_confirm_card",
+        "mcp__order__render_two_part_card",
+        "mcp__order__submit_order",
+        "present_file",
+        "present_files",
+        "present_url"
+      ]
+    },
+    "internalCount": 5
   }
 }

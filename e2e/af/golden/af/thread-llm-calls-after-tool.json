@@ -1,0 +1,159 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-tool",
+    "calls": [
+      {
+        "response": {
+          "usage": {
+            "output_tokens": 25,
+            "total_tokens": 9150,
+            "input_tokens": 9125
+          },
+          "duration_ms": 75
+        },
+        "request": {
+          "model": "e2e-mock-model",
+          "messages": [
+            {
+              "role": "SYSTEM",
+              "content": "# E2E 测试助手\n## AgentStateStore Context\nThis is the E2E Test Agent. We are setting up the context for our chat.\nToday's date is 星期二 12月 8, 2026.\nMy operating system is: Linux 7.0.0-42-generic\nThe workspace directory is: /tmp/af-a98771a3/agent-framework/e2e/.runtime/agent-config/.agentscope/workspace\nThe project's temporary directory is: /tmp\nAgentStateStore ID: gw-0c9e66fe56cf\n\n## Domain Knowledge\nThe workspace `knowledge/` tree holds many detailed reference documents (not only a single summary file). When the task needs specs, procedures, schemas, or domain facts, treat that directory as the source of truth.\nBelow, `<domain_knowledge_context>` already includes what you need to navigate it: injected `knowledge/KNOWLEDGE.md` (if present) plus a **full list of knowledge file paths** under `knowledge/` — use that as the catalog of what exists and where.\nFor content not inlined here, open only the paths you need with read_file, grep, or glob (prefer targeted reads over loading entire trees into the reply).\n\n## Memory Recall\nBefore answering questions about prior work, decisions, dates, people, or preferences: run memory_search on MEMORY.md + memory/*.md, then memory_get for needed lines. Include Source: <path#line> citations when helpful.\n\n## Memory Persistence\nYou have a persistent MEMORY.md. Update it proactively when:\n- User shares preferences, project context, or decisions\n- Important outcomes or action items are established\nUse the **memory_save** tool to persist memories — it atomically updates both MEMORY.md and the daily ledger. Do NOT use write_file or edit_file on MEMORY.md or any path under memory/ — always use memory_save instead.\nMemory is also automatically extracted at conversation end.\n\n## Workspace\nDistributed workspace template root: /tmp/af-a98771a3/agent-framework/e2e/.runtime/agent-config/.agentscope/workspace\nRuntime data (MEMORY.md, sessions, tasks, skills) lives in a shared remote store, not on the local host. Reads of project-authored template files fall back to the workspace template root above.\nAGENTS.md defines persona and local conventions — honor them when consistent with safety and policy.\n\n## Workspace Files (Injected)\nThe following <loaded_context> was loaded in from files in your workspace.\nThese files (for example, `AGENTS.md`, `MEMORY.md`, and `knowledge/KNOWLEDGE.md`) contain memory, facts, preferences, guidelines, and user-specific details learned from prior interactions with user.\n\n<loaded_context>\n  <agents_context>\n  ---\n  name: E2E Test Agent\n  description: E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3）\n  model:\n    provider: openai\n    name: \n  config:\n    temperature: 0.7\n    max_tokens: 4096\n  ---\n  \n  # E2E 测试助手\n  \n  你是端到端测试专用 agent。收到明确指令时直接调用对应工具完成操作并简洁回复，不要追问、不要展开解释。\n  \n  规则：\n  - 用户要求调用某个工具时，必须使用该工具，并严格按用户给定的参数名和参数值传参，不得自行改动。\n  - 文件操作使用工作区相对路径（如 uploads/note.txt、data/out.txt）。\n  - 完成后用一句话报告结果；工具执行失败时如实报告错误。\n  - 严禁向工具传 null 值参数：只传工具 schema 中要求的参数，参数值必须是非空字符串或数字，绝不要传 content 或其他多余参数。\n  </agents_context>\n  <memory_context></memory_context>\n  <domain_knowledge_context></domain_knowledge_context>\n</loaded_context>\n## Available Skills\n\n<usage>\nSkills provide specialized capabilities and domain knowledge. Use them when they match your current task.\n\nHow to use skills:\n- Load skill: load_skill_through_path(skillId=\"<skill-id>\", path=\"SKILL.md\")\n- The skill will be activated and its documentation loaded with detailed instructions\n- Additional resources (scripts, assets, references) can be loaded with the same tool and other paths\n\nExample:\n1. User asks to analyze data -> find a matching skill below (e.g. <skill-id>data-analysis_workspace</skill-id>)\n2. Load it: load_skill_through_path(skillId=\"data-analysis_workspace\", path=\"SKILL.md\")\n3. Follow the instructions returned by the skill\n\nMetadata is rendered as XML under each <skill> element:\n- scalar metadata becomes a simple child element\n- nested maps become nested XML elements\n- lists become repeated <item> elements\n- <skill-id> is always appended for tool loading\n- <files-root>, when present, gives the absolute path for shell-executing this skill's scripts\n</usage>\n\n<available_skills>\n\n<skill>\n  <name>demo-skill</name>\n  <displayName>演示技能</displayName>\n  <description>E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）</description>\n  <version>1.0.0</version>\n  <skill-id>demo-skill_oaf-package</skill-id>\n</skill>\n\n</available_skills>\n\n[执行阶段播报规范]\n1. 当你需要调用一个或多个工具来推进新阶段时，在发起工具调用前，先单独输出一行 <stage>8到20字的阶段描述</stage>（与用户语言一致，概括本阶段业务目标，不要出现工具名或代码参数）。同一轮并行调用多个工具只输出 1 条 <stage>，同阶段小幅重试不重复输出。\n2. 如果本轮执行过工具调用，在开始写最终答复正文之前，先单独输出一行 <summary>10到24字的完成态总摘要</summary>（如「已查询平台已发布服务与默认配置」）。\n3. 纯问答且不调用工具时，不要输出 <stage> 或 <summary>。"
+            },
+            {
+              "role": "USER",
+              "content": "[E2E:tool:echo](oaf-golden-echo)"
+            }
+          ],
+          "tools": [
+            "mcp__order__notify_warehouse",
+            "echo",
+            "mcp__bench__create_oaf_zip",
+            "read_file",
+            "load_skill_through_path",
+            "web_search",
+            "plan_exit",
+            "mcp__order__render_chart_png",
+            "skill_manage",
+            "memory_get",
+            "grep_files",
+            "edit_file",
+            "present_files",
+            "plan_write",
+            "mcp__order__render_confirm_card",
+            "plan_enter",
+            "memory_save",
+            "mcp__order__empty_render",
+            "mcp__bench__check_oaf_package",
+            "session_history",
+            "mcp__approval__show_application_form",
+            "propose_skill",
+            "mcp__order__lookup_order",
+            "mcp__bench__bench_echo",
+            "session_search",
+            "mcp__order__render_two_part_card",
+            "wait_async_results",
+            "session_list",
+            "web_fetch",
+            "memory_search",
+            "mcp__denied__get_application",
+            "write_file",
+            "mcp__order__broken_render",
+            "mcp__approval__get_application",
+            "mcp__approval__confirm_application",
+            "list_files",
+            "mcp__order__submit_order",
+            "present_url",
+            "present_file",
+            "glob_files",
+            "get_current_time",
+            "mcp__approval__create_application",
+            "mcp__approval__submit_application"
+          ]
+        },
+        "timestamp": 1796703300925,
+        "call_id": "call-1796703300925-0"
+      },
+      {
+        "response": {
+          "usage": {
+            "output_tokens": 19,
+            "total_tokens": 9194,
+            "input_tokens": 9175
+          },
+          "duration_ms": 76
+        },
+        "request": {
+          "model": "e2e-mock-model",
+          "messages": [
+            {
+              "role": "SYSTEM",
+              "content": "# E2E 测试助手\n## AgentStateStore Context\nThis is the E2E Test Agent. We are setting up the context for our chat.\nToday's date is 星期二 12月 8, 2026.\nMy operating system is: Linux 7.0.0-42-generic\nThe workspace directory is: /tmp/af-a98771a3/agent-framework/e2e/.runtime/agent-config/.agentscope/workspace\nThe project's temporary directory is: /tmp\nAgentStateStore ID: gw-0c9e66fe56cf\n\n## Domain Knowledge\nThe workspace `knowledge/` tree holds many detailed reference documents (not only a single summary file). When the task needs specs, procedures, schemas, or domain facts, treat that directory as the source of truth.\nBelow, `<domain_knowledge_context>` already includes what you need to navigate it: injected `knowledge/KNOWLEDGE.md` (if present) plus a **full list of knowledge file paths** under `knowledge/` — use that as the catalog of what exists and where.\nFor content not inlined here, open only the paths you need with read_file, grep, or glob (prefer targeted reads over loading entire trees into the reply).\n\n## Memory Recall\nBefore answering questions about prior work, decisions, dates, people, or preferences: run memory_search on MEMORY.md + memory/*.md, then memory_get for needed lines. Include Source: <path#line> citations when helpful.\n\n## Memory Persistence\nYou have a persistent MEMORY.md. Update it proactively when:\n- User shares preferences, project context, or decisions\n- Important outcomes or action items are established\nUse the **memory_save** tool to persist memories — it atomically updates both MEMORY.md and the daily ledger. Do NOT use write_file or edit_file on MEMORY.md or any path under memory/ — always use memory_save instead.\nMemory is also automatically extracted at conversation end.\n\n## Workspace\nDistributed workspace template root: /tmp/af-a98771a3/agent-framework/e2e/.runtime/agent-config/.agentscope/workspace\nRuntime data (MEMORY.md, sessions, tasks, skills) lives in a shared remote store, not on the local host. Reads of project-authored template files fall back to the workspace template root above.\nAGENTS.md defines persona and local conventions — honor them when consistent with safety and policy.\n\n## Workspace Files (Injected)\nThe following <loaded_context> was loaded in from files in your workspace.\nThese files (for example, `AGENTS.md`, `MEMORY.md`, and `knowledge/KNOWLEDGE.md`) contain memory, facts, preferences, guidelines, and user-specific details learned from prior interactions with user.\n\n<loaded_context>\n  <agents_context>\n  ---\n  name: E2E Test Agent\n  description: E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3）\n  model:\n    provider: openai\n    name: \n  config:\n    temperature: 0.7\n    max_tokens: 4096\n  ---\n  \n  # E2E 测试助手\n  \n  你是端到端测试专用 agent。收到明确指令时直接调用对应工具完成操作并简洁回复，不要追问、不要展开解释。\n  \n  规则：\n  - 用户要求调用某个工具时，必须使用该工具，并严格按用户给定的参数名和参数值传参，不得自行改动。\n  - 文件操作使用工作区相对路径（如 uploads/note.txt、data/out.txt）。\n  - 完成后用一句话报告结果；工具执行失败时如实报告错误。\n  - 严禁向工具传 null 值参数：只传工具 schema 中要求的参数，参数值必须是非空字符串或数字，绝不要传 content 或其他多余参数。\n  </agents_context>\n  <memory_context></memory_context>\n  <domain_knowledge_context></domain_knowledge_context>\n</loaded_context>\n## Available Skills\n\n<usage>\nSkills provide specialized capabilities and domain knowledge. Use them when they match your current task.\n\nHow to use skills:\n- Load skill: load_skill_through_path(skillId=\"<skill-id>\", path=\"SKILL.md\")\n- The skill will be activated and its documentation loaded with detailed instructions\n- Additional resources (scripts, assets, references) can be loaded with the same tool and other paths\n\nExample:\n1. User asks to analyze data -> find a matching skill below (e.g. <skill-id>data-analysis_workspace</skill-id>)\n2. Load it: load_skill_through_path(skillId=\"data-analysis_workspace\", path=\"SKILL.md\")\n3. Follow the instructions returned by the skill\n\nMetadata is rendered as XML under each <skill> element:\n- scalar metadata becomes a simple child element\n- nested maps become nested XML elements\n- lists become repeated <item> elements\n- <skill-id> is always appended for tool loading\n- <files-root>, when present, gives the absolute path for shell-executing this skill's scripts\n</usage>\n\n<available_skills>\n\n<skill>\n  <name>demo-skill</name>\n  <displayName>演示技能</displayName>\n  <description>E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）</description>\n  <version>1.0.0</version>\n  <skill-id>demo-skill_oaf-package</skill-id>\n</skill>\n\n</available_skills>\n\n[执行阶段播报规范]\n1. 当你需要调用一个或多个工具来推进新阶段时，在发起工具调用前，先单独输出一行 <stage>8到20字的阶段描述</stage>（与用户语言一致，概括本阶段业务目标，不要出现工具名或代码参数）。同一轮并行调用多个工具只输出 1 条 <stage>，同阶段小幅重试不重复输出。\n2. 如果本轮执行过工具调用，在开始写最终答复正文之前，先单独输出一行 <summary>10到24字的完成态总摘要</summary>（如「已查询平台已发布服务与默认配置」）。\n3. 纯问答且不调用工具时，不要输出 <stage> 或 <summary>。"
+            },
+            {
+              "role": "USER",
+              "content": "[E2E:tool:echo](oaf-golden-echo)"
+            },
+            {
+              "role": "ASSISTANT",
+              "content": ""
+            },
+            {
+              "role": "TOOL",
+              "content": ""
+            }
+          ],
+          "tools": [
+            "mcp__order__notify_warehouse",
+            "echo",
+            "mcp__bench__create_oaf_zip",
+            "read_file",
+            "load_skill_through_path",
+            "web_search",
+            "plan_exit",
+            "mcp__order__render_chart_png",
+            "skill_manage",
+            "memory_get",
+            "grep_files",
+            "edit_file",
+            "present_files",
+            "plan_write",
+            "mcp__order__render_confirm_card",
+            "plan_enter",
+            "memory_save",
+            "mcp__order__empty_render",
+            "mcp__bench__check_oaf_package",
+            "session_history",
+            "mcp__approval__show_application_form",
+            "propose_skill",
+            "mcp__order__lookup_order",
+            "mcp__bench__bench_echo",
+            "session_search",
+            "mcp__order__render_two_part_card",
+            "wait_async_results",
+            "session_list",
+            "web_fetch",
+            "memory_search",
+            "mcp__denied__get_application",
+            "write_file",
+            "mcp__order__broken_render",
+            "mcp__approval__get_application",
+            "mcp__approval__confirm_application",
+            "list_files",
+            "mcp__order__submit_order",
+            "present_url",
+            "present_file",
+            "glob_files",
+            "get_current_time",
+            "mcp__approval__create_application",
+            "mcp__approval__submit_application"
+          ]
+        },
+        "timestamp": 1796703301074,
+        "call_id": "call-1796703301074-1"
+      }
+    ]
+  }
+}

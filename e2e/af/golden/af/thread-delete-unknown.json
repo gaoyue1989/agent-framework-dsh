@@ -4,8 +4,8 @@
     "content-type": "application/json"
   },
   "body": {
-    "session_id": "oaf-golden-unknown",
     "deleted": true,
+    "session_id": "oaf-golden-unknown",
     "rows_affected": 1
   }
 }

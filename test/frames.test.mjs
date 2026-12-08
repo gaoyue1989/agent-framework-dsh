@@ -1,278 +1,310 @@
 /**
- * 帧序列化器单测——以 agent-framework/docs/api-frontend-sse.md §9 帧词表为规范钉快照
- * （设计 R3：帧序列化回归以 AF 帧表为规范）。
+ * 帧序列化器单测——以 AF 钉版基线的金标准（e2e/af/golden/af/chat-*.json，对 Java 版 AF 实录）为规范：
+ * 把 dsh 的真实事件序列喂给序列化器，输出的帧类型序列、键序与稳定字段必须与 AF 逐帧一致
+ * （易变值不比：事件 id、replyId/turnId、created_at、elapsed_ms、用量数字）。
  *
  * 运行：node --test test/
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   createTurnSerializer,
   settledEventFrames,
   liveStreamFrames,
-  controlFrames,
   textOfBlocks,
   frameUsage,
 } from '@oaf/oaf-server/frames';
+import { controlFrames, SseWriter } from '@oaf/oaf-server/sse';
 
-function serializer(turn = 1) {
-  return createTurnSerializer({ sessionId: 's1', turn, agentName: 'oaf-dsh-agent' });
+const goldenFrames = (name) => JSON.parse(
+  readFileSync(new URL(`../e2e/af/golden/af/${name}.json`, import.meta.url), 'utf8'),
+).frames.map((f) => f.data);
+
+/** 尚未接入的 AF 合成帧（阶段进度，P2）：比对时从金标准里剔除，接入后从集合里移除 */
+const PENDING_FRAME_TYPES = new Set(['stage_progress', 'turn_progress_summary']);
+/** 参与逐帧比对的稳定字段（词表字段） */
+const STABLE_FIELDS = ['delta', 'toolName', 'toolCallName', 'toolCallId', 'blockId', 'state', 'summary', 'preview', 'stageIndex', 'text'];
+
+/** 帧骨架：类型 + 键序 + 稳定字段。 */
+const skeleton = (frames) => frames.map((f) => ({
+  type: f.type,
+  keys: Object.keys(f),
+  ...Object.fromEntries(STABLE_FIELDS.filter((k) => k in f).map((k) => [k, f[k]])),
+}));
+
+const settled = (type, data = {}) => ({ type, seq: 0, time: 0, data });
+const live = (chunk) => ({ type: 'chunk', chunk });
+
+function serializer() {
+  return createTurnSerializer({ sessionId: 's1' });
 }
 
-/** 断言帧序列的类型序列（忽略其余字段）。 */
-function assertTypes(actual, expected, message) {
-  assert.deepEqual(
-    actual.map((f) => f.type),
-    expected,
-    message,
-  );
+/** 驱动一轮 turn：事件按给定顺序喂入，返回全部输出帧。 */
+function drive(s, steps) {
+  const out = [];
+  for (const [kind, payload] of steps) {
+    out.push(...(kind === 'live' ? liveStreamFrames(s, payload) : settledEventFrames(s, payload)));
+  }
+  return out;
 }
 
-test('turn/start → AGENT_START（AF 生命周期帧字段）', () => {
-  const s = serializer(1);
-  const frames = settledEventFrames(s, { type: 'turn/start', seq: 0, time: 0, data: { turn: 1 } });
-  assert.deepEqual(frames, [{
-    type: 'AGENT_START',
-    replyId: 'r1',
+test('普通对话：帧序列、键序与稳定字段与 AF 金标准逐帧一致', () => {
+  const golden = goldenFrames('chat-plain-stream');
+  const s = serializer();
+  const frames = drive(s, [
+    ['event', settled('turn/start', { turn: 1 })],
+    ['event', settled('step/start', { turn: 1, step: 1 })],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'text' })],
+    ...['端', '到端链', '路畅通，', '测试正常。'].map((text) => ['live', live({ type: 'text-delta', index: 0, text })]),
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['event', settled('assistant/message', { message: { content: [] }, usage: { inputTokens: 8612, outputTokens: 11, cacheReadTokens: 512, totalTokens: 9135 } })],
+    ['event', settled('turn/end', { turn: 1 })],
+  ]);
+  assert.deepEqual(skeleton(frames), skeleton(golden));
+});
+
+test('普通对话：replyId / turnId 的归属关系（agent 级、模型调用级、turn 级）与 AF 一致', () => {
+  const s = serializer();
+  const frames = drive(s, [
+    ['event', settled('turn/start')],
+    ['event', settled('step/start')],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'text' })],
+    ['live', live({ type: 'text-delta', index: 0, text: 'a' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['event', settled('assistant/message', { usage: {} })],
+    ['event', settled('turn/end')],
+  ]);
+  const by = (type) => frames.find((f) => f.type === type);
+  assert.equal(by('AGENT_START').replyId, s.startReplyId);
+  assert.equal(by('AGENT_START').turnId, s.turnId);
+  assert.equal(by('MODEL_CALL_START').replyId, s.stepReplyId, '模型调用级 replyId');
+  assert.equal(by('TEXT_BLOCK_DELTA').replyId, s.stepReplyId, 'delta 帧挂模型调用级 replyId');
+  assert.equal(by('TEXT_BLOCK_DELTA').blockId, 'text');
+  assert.equal('turnId' in by('TEXT_BLOCK_DELTA'), false, 'delta 帧不带 turnId');
+  for (const type of ['TEXT_BLOCK_START', 'TEXT_BLOCK_END', 'AGENT_RESULT', 'AGENT_END']) {
+    assert.equal(by(type).replyId, s.turnId, `${type} 没有 SDK 级 replyId → 补成 turnId`);
+    assert.equal(by(type).turnId, s.turnId);
+  }
+  // 每帧恒带 session_id 与 32 位 hex 事件 id
+  for (const f of frames) {
+    assert.equal(f.session_id, 's1');
+    assert.match(f.id, /^[0-9a-f]{32}$/);
+  }
+  assert.match(s.turnId, /^[0-9a-f-]{36}$/, 'turnId 为带连字符 UUID');
+});
+
+test('工具调用：帧序列与 AF 金标准逐帧一致（摘要紧跟 TOOL_CALL_END，先于 MODEL_CALL_END）', () => {
+  // 事件顺序取自 dsh 实录（OAF_TRACE_EVENTS=1）：活流分片 → assistant/message → 结算 tool/call → tool/result
+  const golden = goldenFrames('chat-tool-echo').filter((f) => !PENDING_FRAME_TYPES.has(f.type));
+  const callId = golden.find((f) => f.type === 'TOOL_CALL_START').toolCallId;
+  const args = ['{"text": ', '"', '端到', '端回显', '内容', '"', '}'];
+  const s = serializer();
+  const frames = drive(s, [
+    ['event', settled('turn/start', { turn: 1 })],
+    ['event', settled('step/start', { turn: 1, step: 1 })],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'toolCall' })],
+    ['live', live({ type: 'tool-call-delta', index: 0, id: callId, name: 'echo', argumentsDelta: '' })],
+    ...args.map((piece) => ['live', live({ type: 'tool-call-delta', index: 0, id: callId, argumentsDelta: piece })]),
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['event', settled('assistant/message', { message: { content: [] }, usage: { inputTokens: 9125, outputTokens: 25, totalTokens: 9150 } })],
+    ['event', settled('tool/call', { callId, name: 'echo', arguments: args.join('') })],
+    ['event', settled('tool/result', { message: { toolCallId: callId, content: [{ type: 'text', text: '"echo: 端到端回显内容"' }] } })],
+    ['event', settled('step/end', { turn: 1, step: 1 })],
+    ['event', settled('step/start', { turn: 1, step: 2 })],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'text' })],
+    ...['echo', ' 工具', '已成功回', '显内容', '："', '端到端', '回显内容', '"。'].map((text) => ['live', live({ type: 'text-delta', index: 0, text })]),
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['event', settled('assistant/message', { message: { content: [] }, usage: { inputTokens: 87, outputTokens: 19, cacheReadTokens: 9088, totalTokens: 9194 } })],
+    ['event', settled('turn/end', { turn: 1 })],
+  ]);
+  assert.deepEqual(skeleton(frames), skeleton(golden));
+});
+
+test('工具调用：replyId 归属（同一步的两个调用同 replyId、结果帧自带 id）与 turn 级用量汇总', () => {
+  const s = serializer();
+  const frames = drive(s, [
+    ['event', settled('turn/start')],
+    ['event', settled('step/start')],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'toolCall' })],
+    ['live', live({ type: 'tool-call-delta', index: 0, id: 'a', name: 'echo', argumentsDelta: '{"text":"x"}' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['live', live({ type: 'block-start', index: 1, blockType: 'toolCall' })],
+    ['live', live({ type: 'tool-call-delta', index: 1, id: 'b', name: 'echo', argumentsDelta: '{"text":"y"}' })],
+    ['live', live({ type: 'block-end', index: 1 })],
+    ['event', settled('assistant/message', { usage: { inputTokens: 0, outputTokens: 1, cacheReadTokens: 10, totalTokens: 11 } })],
+    ['event', settled('tool/result', { message: { toolCallId: 'a', content: [{ type: 'text', text: 'ok' }] } })],
+    ['event', settled('tool/call', { callId: 'a', name: 'echo', arguments: '{"text":"x"}' })],
+    ['event', settled('tool/call', { callId: 'b', name: 'echo', arguments: '{"text":"y"}' })],
+    ['event', settled('tool/result', { message: { toolCallId: 'b', content: [{ type: 'text', text: 'ok' }] } })],
+    ['event', settled('turn/end')],
+  ]);
+  const starts = frames.filter((f) => f.type === 'TOOL_CALL_START');
+  assert.equal(starts.length, 2);
+  assert.equal(new Set(starts.map((f) => f.replyId)).size, 1, '同一步的两个调用共享模型调用级 replyId');
+  // 每个调用的结果帧自成一组：同组共享一个结果级 replyId；START/END 带 turnId，TEXT_DELTA 不带（AF 契约）
+  const byCall = new Map();
+  for (const f of frames.filter((f) => f.type.startsWith('TOOL_RESULT_'))) {
+    if (!byCall.has(f.toolCallId)) byCall.set(f.toolCallId, []);
+    byCall.get(f.toolCallId).push(f);
+  }
+  assert.deepEqual([...byCall.keys()], ['a', 'b']);
+  for (const [callId, group] of byCall) {
+    assert.deepEqual(group.map((f) => f.type), ['TOOL_RESULT_START', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_END'], callId);
+    assert.equal(new Set(group.map((f) => f.replyId)).size, 1, `${callId} 的结果帧共享结果级 replyId`);
+    assert.equal(group[0].turnId, s.turnId);
+    assert.equal(group[2].turnId, s.turnId);
+    assert.equal('turnId' in group[1], false, 'TOOL_RESULT_TEXT_DELTA 不带 turnId');
+  }
+  const replyA = byCall.get('a')[0].replyId;
+  const replyB = byCall.get('b')[0].replyId;
+  assert.notEqual(replyA, replyB, '不同调用的结果级 replyId 互不相同');
+  for (const replyId of [replyA, replyB]) {
+    assert.notEqual(replyId, s.stepReplyId, '结果帧的 replyId 是结果自带的 id');
+    assert.notEqual(replyId, s.turnId);
+    assert.match(replyId, /^[0-9a-f]{32}$/);
+  }
+  const end = frames.find((f) => f.type === 'AGENT_END');
+  assert.equal(end.usage.model_calls, 1);
+  assert.equal(end.usage.cached_tokens, 10);
+  assert.equal(end.usage.input_tokens, 10, '全量口径 = 未命中增量 + 缓存命中');
+  assert.equal(end.usage.total_tokens, 11);
+  assert.equal(Number.isInteger(end.elapsed_ms) && end.elapsed_ms >= 0, true);
+});
+
+test('工具名：帧面恒为注册全名，摘要文案用裸名（AF 契约）', () => {
+  const s = createTurnSerializer({
     sessionId: 's1',
-    name: 'oaf-dsh-agent',
-    role: 'assistant',
-  }]);
-});
-
-test('活流文本块：block-start/delta/end → TEXT_BLOCK_START/DELTA/END', () => {
-  const s = serializer();
-  const frames = [
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-start', index: 0, blockType: 'text' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'text-delta', index: 0, text: '你' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'text-delta', index: 0, text: '好' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '你好' } } }),
-  ];
-  assertTypes(frames, ['TEXT_BLOCK_START', 'TEXT_BLOCK_DELTA', 'TEXT_BLOCK_DELTA', 'TEXT_BLOCK_END']);
-  assert.equal(frames[1].delta, '你');
-  assert.equal(frames[2].blockId, frames[1].blockId, 'delta 归属同一 blockId');
-  assert.match(frames[0].blockId, /^b\d+$/);
-});
-
-test('活流思维块 → THINKING_BLOCK_*（可折叠语义同文本）', () => {
-  const s = serializer();
-  const frames = [
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-start', index: 0, blockType: 'reasoning' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'reasoning-delta', index: 0, text: '想' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-end', index: 0, block: { type: 'reasoning' } } }),
-  ];
-  assertTypes(frames, ['THINKING_BLOCK_START', 'THINKING_BLOCK_DELTA', 'THINKING_BLOCK_END']);
-});
-
-test('活流工具调用：首个 tool-call-delta 发 TOOL_CALL_START，block-end 发 TOOL_CALL_END', () => {
-  const s = serializer();
-  const frames = [
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'tool-call-delta', index: 1, id: 'call-1', name: 'echo', argumentsDelta: '{"te' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'tool-call-delta', index: 1, id: 'call-1', argumentsDelta: 'xt":"hi"}' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-end', index: 1, block: { type: 'toolCall' } } }),
-  ];
-  assertTypes(frames, ['TOOL_CALL_START', 'TOOL_CALL_DELTA', 'TOOL_CALL_DELTA', 'TOOL_CALL_END']);
-  assert.equal(frames[0].toolCallId, 'call-1');
-  assert.equal(frames[3].toolCallName, 'echo');
-});
-
-test('结算 tool/call 恒发 tool_call_summary（每调用一次）；活流路径补 END 兜底', () => {
-  // 路径 A：活流已发 START（块收口也发了 END）→ 结算事件只补摘要帧
-  const s1 = serializer();
-  liveStreamFrames(s1, { type: 'chunk', chunk: { type: 'tool-call-delta', index: 0, id: 'c1', name: 'echo', argumentsDelta: '{"text":"端到端回显内容"}' } });
-  liveStreamFrames(s1, { type: 'chunk', chunk: { type: 'block-end', index: 0, block: {} } });
-  const a = settledEventFrames(s1, { type: 'tool/call', seq: 0, time: 0, data: { callId: 'c1', name: 'echo', arguments: '{"text":"端到端回显内容"}' } });
-  assertTypes(a, ['tool_call_summary']);
-  assert.equal(a[0].summary, 'echo 端到端回显内容');
-
-  // 路径 B：无活流（冷恢复）→ 结算兜底 START+END+摘要
-  const s2 = serializer();
-  const frames = settledEventFrames(s2, { type: 'tool/call', seq: 0, time: 0, data: { callId: 'c2', name: 'write_file', arguments: '{"p":1}' } });
-  assertTypes(frames, ['TOOL_CALL_START', 'TOOL_CALL_END', 'tool_call_summary']);
-  assert.equal(frames[0].toolName, 'write_file');
-});
-
-test('结算 tool/result → TOOL_RESULT_START/TEXT_DELTA/END（isError → ERROR 态）', () => {
-  const s = serializer();
-  settledEventFrames(s, { type: 'tool/call', seq: 0, time: 0, data: { callId: 'c1', name: 'echo', arguments: '{}' } });
-  const ok = settledEventFrames(s, {
-    type: 'tool/result', seq: 0, time: 0,
-    data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'done' }] } },
+    summaryToolName: (n) => String(n).replace(/^mcp__[^_]+__/, ''),
   });
-  assertTypes(ok, ['TOOL_RESULT_START', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_END', 'tool_result_preview']);
+  const frames = drive(s, [
+    ['live', live({ type: 'tool-call-delta', index: 0, id: 'q1', name: 'mcp__approval__submit_application', argumentsDelta: '{"application_id":"APP-1"}' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['event', settled('tool/call', { callId: 'q1', name: 'mcp__approval__submit_application', arguments: '{"application_id":"APP-1"}' })],
+    ['event', settled('tool/result', { message: { toolCallId: 'q1', content: [{ type: 'text', text: 'ok' }] } })],
+  ]);
+  const summary = frames.find((f) => f.type === 'tool_call_summary');
+  assert.equal(summary.toolName, 'mcp__approval__submit_application');
+  assert.equal(summary.summary, '执行 submit_application');
+  assert.equal(frames.find((f) => f.type === 'TOOL_CALL_START').toolName, 'mcp__approval__submit_application');
+  assert.equal(frames.find((f) => f.type === 'TOOL_RESULT_END').toolCallName, 'mcp__approval__submit_application');
+  // 合成帧无事件 id；replyId = turnId
+  assert.equal('id' in summary, false);
+  assert.equal(summary.replyId, s.turnId);
+  // TOOL_CALL_DELTA 的工具名恒为占位符
+  assert.equal(frames.find((f) => f.type === 'TOOL_CALL_DELTA').toolCallName, '__fragment__');
+});
+
+test('结算兜底（冷恢复/无活流）：tool/call 补发 START+END+摘要', () => {
+  const s = serializer();
+  const frames = settledEventFrames(s, settled('tool/call', { callId: 'c2', name: 'write_file', arguments: '{"path":"a.md"}' }));
+  assert.deepEqual(frames.map((f) => f.type), ['TOOL_CALL_START', 'TOOL_CALL_END', 'tool_call_summary']);
+  assert.equal(frames[0].toolName, 'write_file');
+  assert.equal(frames[2].summary, '写入 a.md');
+});
+
+test('tool/result → TOOL_RESULT_START/TEXT_DELTA/END + 预览；isError → ERROR、人工拒绝 → DENIED', () => {
+  const s = serializer();
+  settledEventFrames(s, settled('tool/call', { callId: 'c1', name: 'echo', arguments: '{}' }));
+  const ok = settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'done' }] } }));
+  assert.deepEqual(ok.map((f) => f.type), ['TOOL_RESULT_START', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_END', 'tool_result_preview']);
   assert.equal(ok[2].state, 'SUCCESS');
   assert.equal(ok[1].delta, 'done');
   assert.equal(ok[3].preview, 'done');
 
-  const bad = settledEventFrames(s, {
-    type: 'tool/result', seq: 0, time: 0,
-    data: { message: { role: 'tool', toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'boom' }] } },
-  });
+  const bad = settledEventFrames(s, settled('tool/result', {
+    message: { toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'boom' }] },
+  }));
   assert.equal(bad.find((f) => f.type === 'TOOL_RESULT_END').state, 'ERROR');
+
+  s.deniedCalls.add('c1');
+  const denied = settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'c1', content: [] } }));
+  assert.equal(denied.find((f) => f.type === 'TOOL_RESULT_END').state, 'DENIED');
 });
 
-test('assistant/message usage → MODEL_CALL_END（AF token 三字段）', () => {
-  const s = serializer();
-  const frames = settledEventFrames(s, {
-    type: 'assistant/message', seq: 0, time: 0,
-    data: { turn: 1, step: 1, message: { role: 'assistant', content: [] }, usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 } },
-  });
-  assert.deepEqual(frames, [{ type: 'MODEL_CALL_END', replyId: 'r1', inputTokens: 10, outputTokens: 8, totalTokens: 18 }]);
-});
-
-test('usage 口径：MODEL_CALL_END.inputTokens 为全量（缓存命中计入，issue #7）', () => {
-  const s = serializer();
-  // dsh 上游口径：inputTokens = 未命中增量，cacheReadTokens 承载命中部分（真实 prompt 6732 = 76 + 6656）
-  const frames = settledEventFrames(s, {
-    type: 'assistant/message', seq: 0, time: 0,
-    data: {
-      turn: 1, step: 1, message: { role: 'assistant', content: [] },
-      usage: { inputTokens: 76, outputTokens: 40, cacheReadTokens: 6656, totalTokens: 6772 },
-    },
-  });
-  assert.deepEqual(frames, [{ type: 'MODEL_CALL_END', replyId: 'r1', inputTokens: 6732, outputTokens: 40, totalTokens: 6772 }]);
-  // 帧内自洽：全量 input + output === totalTokens（修复前 input+output 与 total 互相矛盾）
-  assert.equal(frames[0].inputTokens + frames[0].outputTokens, frames[0].totalTokens);
-});
-
-test('frameUsage：cacheWrite 同样计入 input；缺 totalTokens 时按全量兜底', () => {
-  assert.deepEqual(
-    frameUsage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, cacheWriteTokens: 50, totalTokens: 1070 }),
-    { inputTokens: 1050, outputTokens: 20, totalTokens: 1070 },
-  );
-  // 无 totalTokens：input + output 现由全量 input 推出，不再漏掉缓存部分
-  assert.deepEqual(
-    frameUsage({ inputTokens: 5, outputTokens: 3, cacheReadTokens: 7 }),
-    { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
-  );
-  // 无缓存字段（单轮/未命中 provider）：行为与修复前一致
-  assert.deepEqual(
-    frameUsage({ inputTokens: 10, outputTokens: 8, totalTokens: 18 }),
-    { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
-  );
-});
-
-test('turn/end → AGENT_END；非映射事件（user/message 等）零帧', () => {
-  const s = serializer();
-  assertTypes(settledEventFrames(s, { type: 'turn/end', seq: 0, time: 0, data: { turn: 1, reason: { kind: 'completed' } } }), ['AGENT_END']);
-  assert.deepEqual(settledEventFrames(s, { type: 'user/message', seq: 0, time: 0, data: {} }), []);
-  assert.deepEqual(settledEventFrames(s, { type: 'request/header', seq: 0, time: 0, data: {} }), []);
-});
-
-test('HITL 恢复段：resumeSummaries 命中时 RESULT_END 前补「执行 X」兜底摘要', () => {
+test('HITL 恢复段：RESULT_END 后补「执行 X」兜底摘要，再发结果预览（只补一次；上游 e2e H2 同款次序）', () => {
+  // 恢复流没有 TOOL_CALL_* 重放：RESULT_END 是本 turn 首个可识别该调用的终结事件
   const s = serializer();
   s.resumeSummaries.add('call-9');
-  const frames = settledEventFrames(s, {
-    type: 'tool/result', seq: 0, time: 0,
-    data: { message: { role: 'tool', toolCallId: 'call-9', content: [{ type: 'text', text: 'ok' }] } },
-  });
-  assertTypes(frames, ['TOOL_RESULT_START', 'tool_call_summary', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_END', 'tool_result_preview']);
-  assert.equal(frames[1].summary, '执行 tool');
-  assert.ok(frames.indexOf(frames[1]) < frames.findIndex((f) => f.type === 'TOOL_RESULT_END'), '摘要须在 RESULT_END 之前');
+  const frames = settledEventFrames(s, settled('tool/result', {
+    message: { toolCallId: 'call-9', content: [{ type: 'text', text: 'ok' }] },
+  }));
+  assert.deepEqual(frames.map((f) => f.type), ['TOOL_RESULT_START', 'TOOL_RESULT_TEXT_DELTA', 'TOOL_RESULT_END', 'tool_call_summary', 'tool_result_preview']);
+  assert.equal(frames[3].summary, '执行 tool');
+  assert.equal(frames[3].toolCallId, 'call-9');
+  assert.equal('id' in frames[3], false, '合成帧无事件 id');
+  assert.equal(settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'call-9', content: [] } }))
+    .some((f) => f.type === 'tool_call_summary'), false);
 });
 
-test('控制帧形状（§9.9：无 id、session_id/waiting/done/error）', () => {
+test('思维块 → THINKING_BLOCK_*（可折叠语义同文本，blockId = thinking）', () => {
+  const s = serializer();
+  const frames = drive(s, [
+    ['live', live({ type: 'block-start', index: 0, blockType: 'reasoning' })],
+    ['live', live({ type: 'reasoning-delta', index: 0, text: '想' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+  ]);
+  assert.deepEqual(frames.map((f) => f.type), ['THINKING_BLOCK_START', 'THINKING_BLOCK_DELTA', 'THINKING_BLOCK_END']);
+  assert.equal(frames[1].delta, '想');
+  assert.equal(frames[1].blockId, 'thinking');
+});
+
+test('usage 口径：MODEL_CALL_END.inputTokens 为全量（缓存命中计入），cachedTokens 单列', () => {
+  const s = serializer();
+  // pi-ai 口径：inputTokens = 未命中增量，cacheReadTokens 承载命中部分（真实 prompt 6732 = 76 + 6656）
+  const [frame] = settledEventFrames(s, settled('assistant/message', {
+    message: { content: [] },
+    usage: { inputTokens: 76, outputTokens: 40, cacheReadTokens: 6656, totalTokens: 6772 },
+  }));
+  assert.equal(frame.type, 'MODEL_CALL_END');
+  assert.deepEqual([frame.inputTokens, frame.outputTokens, frame.cachedTokens, frame.totalTokens], [6732, 40, 6656, 6772]);
+  assert.equal(frame.inputTokens + frame.outputTokens, frame.totalTokens, '帧内自洽：全量 input + output === totalTokens');
+
+  assert.deepEqual(
+    frameUsage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, cacheWriteTokens: 50, totalTokens: 1070 }),
+    { inputTokens: 1050, outputTokens: 20, cachedTokens: 900, totalTokens: 1070 },
+  );
+  assert.deepEqual(
+    frameUsage({ inputTokens: 5, outputTokens: 3, cacheReadTokens: 7 }),
+    { inputTokens: 12, outputTokens: 3, cachedTokens: 7, totalTokens: 15 },
+    '缺 totalTokens 时按全量兜底',
+  );
+});
+
+test('非映射事件（user/message 等）零帧', () => {
+  const s = serializer();
+  assert.deepEqual(settledEventFrames(s, settled('user/message')), []);
+  assert.deepEqual(settledEventFrames(s, settled('request/header')), []);
+  assert.deepEqual(liveStreamFrames(s, { type: 'end' }), []);
+});
+
+test('控制帧词表（AF SSE 工厂方法；无 id、不落库）', () => {
   assert.deepEqual(controlFrames.sessionCreated('sid-1'), { type: 'session_created', session_id: 'sid-1' });
-  assert.deepEqual(controlFrames.waiting(), { type: 'waiting' });
+  assert.deepEqual(controlFrames.waiting('sid-1'), { type: 'waiting', session_id: 'sid-1' });
   assert.deepEqual(controlFrames.done(), { type: 'done' });
-  assert.deepEqual(controlFrames.error('boom'), { type: 'error', error: 'boom' });
+  assert.deepEqual(controlFrames.error('boom', 'sid-1'), { type: 'error', error: 'boom', session_id: 'sid-1' });
+  assert.deepEqual(controlFrames.interrupted(), { type: 'interrupted', reason: 'turn_interrupted' });
+  assert.deepEqual(controlFrames.cancelled('sid-1', 'user_stopped'), { type: 'cancelled', reason: 'user_stopped', session_id: 'sid-1' });
+});
+
+test('SSE 线上格式：事件帧 id:<seq> + data:<json>（冒号后无空格）；控制帧/注释帧无 id 行', () => {
+  const written = [];
+  const res = { write: (text) => written.push(text), end: () => written.push('<end>') };
+  const writer = new SseWriter(res, 0);
+  writer.control(controlFrames.waiting('s1'));
+  writer.event(2, { type: 'TEXT_BLOCK_DELTA', delta: '你' });
+  writer.event(1, { type: 'AGENT_START' });
+  writer.comment('connected');
+  writer.end();
+  assert.deepEqual(written, [
+    'data:{"type":"waiting","session_id":"s1"}\n\n',
+    'id:2\ndata:{"type":"TEXT_BLOCK_DELTA","delta":"你"}\n\n',
+    ':connected\n\n',
+    '<end>',
+  ]);
 });
 
 test('textOfBlocks 只拼 text 块', () => {
   assert.equal(textOfBlocks([{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }]), 'ab');
   assert.equal(textOfBlocks(undefined), '');
-});
-
-test('A.1 完整时序快照：普通对话（无工具）帧类型序列与 AF 文档一致', () => {
-  const s = serializer();
-  const types = [];
-  const push = (frames) => types.push(...frames.map((f) => f.type));
-
-  push(settledEventFrames(s, { type: 'turn/start', seq: 1, time: 0, data: { turn: 1 } }));
-  push(settledEventFrames(s, { type: 'step/start', seq: 2, time: 0, data: { turn: 1, step: 1 } }));
-  push(liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-start', index: 0, blockType: 'text' } }));
-  push(liveStreamFrames(s, { type: 'chunk', chunk: { type: 'text-delta', index: 0, text: '你' } }));
-  push(liveStreamFrames(s, { type: 'chunk', chunk: { type: 'text-delta', index: 0, text: '好！' } }));
-  push(liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-end', index: 0, block: {} } }));
-  push(settledEventFrames(s, { type: 'assistant/message', seq: 3, time: 0, data: { turn: 1, step: 1, message: { role: 'assistant', content: [] }, usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 } } }));
-  push(settledEventFrames(s, { type: 'turn/end', seq: 4, time: 0, data: { turn: 1, reason: { kind: 'completed' } } }));
-
-  assert.deepEqual(types, [
-    'AGENT_START',
-    'MODEL_CALL_START',
-    'TEXT_BLOCK_START',
-    'TEXT_BLOCK_DELTA',
-    'TEXT_BLOCK_DELTA',
-    'TEXT_BLOCK_END',
-    'MODEL_CALL_END',
-    'AGENT_END',
-  ]);
-});
-
-test('工具调用完整时序快照：结算 tool/call → 摘要；tool/result → 预览（S4/H2 契约）', () => {
-  const s = serializer();
-  const types = [];
-  const push = (frames) => types.push(...frames.map((f) => f.type));
-
-  push(settledEventFrames(s, { type: 'tool/call', seq: 1, time: 0, data: { callId: 'c1', name: 'echo', arguments: '{"text":"hi"}' } }));
-  push(settledEventFrames(s, { type: 'tool/result', seq: 2, time: 0, data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'echo: hi' }] } } }));
-
-  assert.deepEqual(types, [
-    'TOOL_CALL_START',
-    'TOOL_CALL_END',
-    'tool_call_summary',
-    'TOOL_RESULT_START',
-    'TOOL_RESULT_TEXT_DELTA',
-    'TOOL_RESULT_END',
-    'tool_result_preview',
-  ]);
-});
-
-test('工具帧裸名归一（AF 契约词表）：限定名 mcp__{server}__tool → 裸名（活流 + 结算两路径）', () => {
-  const s = createTurnSerializer({
-    sessionId: 's1',
-    turn: 1,
-    agentName: 'oaf-dsh-agent',
-    displayToolName: (n) => String(n).replace(/^mcp__[^_]+__/, ''),
-  });
-
-  // 活流路径：TOOL_CALL_START/DELTA/END 帧面为裸名
-  const live = [
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'tool-call-delta', index: 1, id: 'q1', name: 'mcp__platform-publisher__publish_service', argumentsDelta: '{}' } }),
-    ...liveStreamFrames(s, { type: 'chunk', chunk: { type: 'block-end', index: 1, block: { type: 'toolCall' } } }),
-  ];
-  const start = live.find((f) => f.type === 'TOOL_CALL_START');
-  const end = live.find((f) => f.type === 'TOOL_CALL_END');
-  assert.equal(start.toolName, 'publish_service');
-  assert.equal(end.toolCallName, 'publish_service');
-
-  // 结算路径：摘要帧与工具名均裸名（摘要文案不再携带 mcp__ 前缀）
-  const settled = settledEventFrames(s, { type: 'tool/call', seq: 0, time: 0, data: { callId: 'q1', name: 'mcp__platform-publisher__publish_service', arguments: '{}' } });
-  const summary = settled.find((f) => f.type === 'tool_call_summary');
-  assert.equal(summary.toolName, 'publish_service');
-  assert.equal(summary.summary, '执行 publish_service');
-
-  const result = settledEventFrames(s, {
-    type: 'tool/result', seq: 0, time: 0,
-    data: { message: { role: 'tool', toolCallId: 'q1', content: [{ type: 'text', text: '{"ok":true}' }] } },
-  });
-  const resultEnd = result.find((f) => f.type === 'TOOL_RESULT_END');
-  assert.equal(resultEnd.toolCallName, 'publish_service');
-  assert.equal(result.find((f) => f.type === 'tool_result_preview').toolName, 'publish_service');
-});
-
-test('HITL 确认续段 replyId 递增：resumeSeq 置后结算帧挂新 reply（r{turn+n}）', () => {
-  const s = serializer(1);
-  settledEventFrames(s, { type: 'tool/call', seq: 1, time: 0, data: { callId: 'c1', name: 'echo', arguments: '{}' } });
-  // 服务器（oaf-server HITL 桥）在确认后递增 replyId——此处模拟同一状态迁移
-  s.resumeSeq = (s.resumeSeq ?? 0) + 1;
-  s.replyId = `r${s.turn + s.resumeSeq}`;
-  const frames = settledEventFrames(s, {
-    type: 'tool/result', seq: 2, time: 0,
-    data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } },
-  });
-  assert.equal(s.replyId, 'r2');
-  assert.ok(frames.every((f) => f.replyId === 'r2'), '续段帧统一挂新 replyId');
-  const turnEnd = settledEventFrames(s, { type: 'turn/end', seq: 3, time: 0, data: { turn: 1 } });
-  assert.equal(turnEnd[0].replyId, 'r2');
 });

@@ -4,7 +4,7 @@
     "content-type": "application/json"
   },
   "body": {
-    "message": "Session 'oaf-golden-unknown' has no running turn",
-    "error": "nothing_to_stop"
+    "error": "nothing_to_stop",
+    "message": "Session 'oaf-golden-unknown' has no running turn"
   }
 }

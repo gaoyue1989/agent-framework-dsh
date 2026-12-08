@@ -26,11 +26,12 @@ run:
 test:
 	node --test "test/*.test.mjs" "test/contract/*.test.mjs"
 
-# M0 冒烟 e2e：自起 mock LLM（复用 agent-framework 录制回放件）+ 运行时 + 24 项断言
+# 冒烟 e2e：自起 mock LLM（复用 agent-framework 录制回放件）+ 运行时 + 35 项断言
+# 前置：本机 MySQL（默认 docker e2e-mysql:13306）+ Redis（默认 docker e2e-redis:16379；AGENT_REDIS_URL 可覆盖）
 smoke:
 	node e2e/smoke.mjs
 
-# ask 工具安全降级确定性验证（假 MCP server + 自制回放夹具，本地零集群依赖）
+# ask 工具挂起与拒绝确定性验证（假 MCP server + 自制回放夹具；前置同上）
 test-ask-deny:
 	node e2e/ask-deny.test.mjs
 
@@ -53,6 +54,7 @@ af-build:
 	bash e2e/af/build-af.sh
 
 # 差分对照：金标准（e2e/af/golden/af/，对钉版 AF 录制）对比 dsh，tracked 请求全等才通过
+# （tracked = corpus.json 里已纳入门禁的请求，随阶段递增；--all 看全量报告）
 af-golden:
 	node e2e/af/golden.mjs compare --strict
 

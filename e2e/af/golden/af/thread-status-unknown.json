@@ -4,12 +4,12 @@
     "content-type": "application/json"
   },
   "body": {
-    "error": "",
-    "state": "idle",
-    "stopping": false,
-    "reply_id": "",
-    "latest_event_seq": 0,
+    "session_id": "oaf-golden-unknown",
     "pending_confirm": "",
-    "session_id": "oaf-golden-unknown"
+    "latest_event_seq": 0,
+    "reply_id": "",
+    "stopping": false,
+    "state": "idle",
+    "error": ""
   }
 }

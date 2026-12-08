@@ -69,13 +69,15 @@ jobs:
       - name: 安装 Playwright 浏览器（上游 ui 项目依赖 chromium）
         working-directory: agent-framework-dsh/.af-e2e/agent-framework/e2e
         run: npx playwright install --with-deps chromium
-      - name: M0 冒烟 e2e（三驱动之 spawn：24 断言 + 冷恢复）
+      # 冒烟与 ask-deny 自起 dsh 运行时：会话事件流落 Redis Streams（硬依赖），指向 service 容器端口
+      - name: M0 冒烟 e2e（三驱动之 spawn：35 断言 + 冷恢复）
         working-directory: agent-framework-dsh
         env:
           AF_E2E_DIR: ${{ github.workspace }}/agent-framework-dsh/.af-e2e/agent-framework/e2e
           CHECKPOINT_JDBC_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_dsh
           CHECKPOINT_USERNAME: e2e
           CHECKPOINT_PASSWORD: e2e-pass
+          AGENT_REDIS_URL: redis://127.0.0.1:6379
         run: make smoke
       # 上游 e2e 原样对 dsh 实跑（core 分组 = api-core + api-models + api-reload + ui），
       # 门禁口径是棘轮：已通过用例不得回退（e2e/af/gate.mjs 对照提交的验收矩阵）。
@@ -92,11 +94,12 @@ jobs:
           cp e2e/af/parity-matrix.json "$RUNNER_TEMP/matrix-before.json"
           bash e2e/af/run.sh core --timeout=90000 --retries=0 || true
           node e2e/af/gate.mjs "$RUNNER_TEMP/matrix-before.json"
-      - name: ask 工具安全降级确定性验证
+      - name: ask 工具挂起与拒绝确定性验证
         working-directory: agent-framework-dsh
         env:
           AF_E2E_DIR: ${{ github.workspace }}/agent-framework-dsh/.af-e2e/agent-framework/e2e
           CHECKPOINT_JDBC_URL: jdbc:mysql://127.0.0.1:3306/agent_framework_dsh
           CHECKPOINT_USERNAME: e2e
           CHECKPOINT_PASSWORD: e2e-pass
+          AGENT_REDIS_URL: redis://127.0.0.1:6379
         run: make test-ask-deny

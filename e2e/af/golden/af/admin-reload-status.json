@@ -4,14 +4,15 @@
     "content-type": "application/json"
   },
   "body": {
+    "scope": "status",
     "registeredServers": [
       {
-        "server": "cards",
+        "server": "bench",
         "connected": true,
-        "tool_count": 5
+        "tool_count": 3
       },
       {
-        "server": "approval",
+        "server": "denied",
         "connected": true,
         "tool_count": 5
       },
@@ -21,16 +22,15 @@
         "tool_count": 8
       },
       {
-        "server": "denied",
+        "server": "approval",
         "connected": true,
         "tool_count": 5
       },
       {
-        "server": "bench",
+        "server": "cards",
         "connected": true,
-        "tool_count": 3
+        "tool_count": 5
       }
-    ],
-    "scope": "status"
+    ]
   }
 }

@@ -4,7 +4,7 @@
     "content-type": "application/json"
   },
   "body": {
-    "message": "Session '${run}' not found",
-    "error": "thread_not_found"
+    "error": "thread_not_found",
+    "message": "Session '${run}' not found"
   }
 }

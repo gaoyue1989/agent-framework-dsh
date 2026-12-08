@@ -5,44 +5,44 @@
   },
   "body": [
     {
-      "tool_count": 3,
-      "has_ui": false,
-      "vendor": "bench",
+      "url": "http://127.0.0.1:18082/mcp",
+      "connection_type": "streamableHttp",
       "server": "bench",
-      "connection_type": "streamableHttp",
-      "url": "http://127.0.0.1:18082/mcp"
+      "vendor": "bench",
+      "has_ui": false,
+      "tool_count": 3
     },
     {
-      "tool_count": 5,
-      "has_ui": true,
-      "vendor": "approval",
+      "url": "http://127.0.0.1:8813",
+      "connection_type": "streamableHttp",
       "server": "approval",
-      "connection_type": "streamableHttp",
-      "url": "http://127.0.0.1:8813"
-    },
-    {
-      "tool_count": 1,
-      "has_ui": false,
-      "vendor": "denied",
-      "server": "denied",
-      "connection_type": "streamableHttp",
-      "url": "http://127.0.0.1:8813"
-    },
-    {
-      "tool_count": 1,
+      "vendor": "approval",
       "has_ui": true,
-      "vendor": "cards",
-      "server": "cards",
-      "connection_type": "streamableHttp",
-      "url": "http://127.0.0.1:8813"
+      "tool_count": 5
     },
     {
-      "tool_count": 8,
-      "has_ui": false,
-      "vendor": "order",
-      "server": "order",
+      "url": "http://127.0.0.1:8813",
       "connection_type": "streamableHttp",
-      "url": "http://127.0.0.1:8814"
+      "server": "denied",
+      "vendor": "denied",
+      "has_ui": false,
+      "tool_count": 1
+    },
+    {
+      "url": "http://127.0.0.1:8813",
+      "connection_type": "streamableHttp",
+      "server": "cards",
+      "vendor": "cards",
+      "has_ui": true,
+      "tool_count": 1
+    },
+    {
+      "url": "http://127.0.0.1:8814",
+      "connection_type": "streamableHttp",
+      "server": "order",
+      "vendor": "order",
+      "has_ui": false,
+      "tool_count": 8
     }
   ]
 }

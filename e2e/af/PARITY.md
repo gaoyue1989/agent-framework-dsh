@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-08T03:44:18.604Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-08T05:41:14.858Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 33　❌ 84　🚫 7　⏭️ 6　⬜ 95**
+**合计 225 例：✅ 48　❌ 69　🚫 7　⏭️ 6　⬜ 95**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**33 / 214 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**48 / 214 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -18,7 +18,7 @@
 | AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ⬜ |  |
 | AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ⬜ |  |
 
-## api-core（✅ 32 / ❌ 54 / 🚫 7 / ⏭️ 1 / ⬜ 0，共 94）
+## api-core（✅ 47 / ❌ 39 / 🚫 7 / ⏭️ 1 / ⬜ 0，共 94）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
@@ -29,7 +29,7 @@
 | A6 | A6 双 A2A 会话 llm-calls 互查不串桶 | ✅ |  |
 | A7 | A7 llm-calls 未知会话恒空（查询契约） | ✅ |  |
 | CG1 | CG1 不同会话 turn 并行（#87 perPeer 哨兵） | ✅ |  |
-| CG2 | CG2 同会话第二 turn 排队收 waiting 帧 | ❌ | Error: pollUntil 超时（40000ms）：最后观测=[{"type":"AGENT_START","replyId":"r2","sessionId":"e2e_e2e-mxe590k4t7jq-cg2-mxe593889","name":"E2E Test Agent","role":"assista |
+| CG2 | CG2 同会话第二 turn 排队收 waiting 帧 | ✅ |  |
 | CX1 | CX1 注入零模型调用；下一轮系统提示词带注入正文；history 平级返回 context；全新会话被认领进列表 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 | CX2 | CX2 归属：他人会话的注入/查询/移除全部 404，归属用户的上下文不受影响；保留会话 id 不得被认领 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 | CX3 | CX3 同名覆盖只留最新；移除后下一轮不再注入、history 同步消失 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
@@ -39,11 +39,11 @@
 | DR1 | DR1 直返工具成功：模型只调用 1 次，内容逐字节原样下发并终止本轮 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
 | DR10 | DR10 多 text 块直返：SSE 块间换行分隔，与 /history 拼接逐字符一致（issue #494） | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
 | DR2 | DR2 直返轮的 history 与续传回放保留直返标记 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
-| DR3 | DR3 普通工具不受影响：模型继续推理收尾，无直返标记 | ❌ | Error: 缺少 lookup_order 的 TOOL_CALL_START |
+| DR3 | DR3 普通工具不受影响：模型继续推理收尾，无直返标记 | ✅ |  |
 | DR4 | DR4 直返工具失败不短路：ERROR 结果回喂模型 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| DR5 | DR5 直返工具成功但内容为空：归一化为 ERROR 回喂模型 | ❌ | TypeError: Cannot read properties of undefined (reading 'toolCallId') |
+| DR5 | DR5 直返工具成功但内容为空：归一化为 ERROR 回喂模型 | ❌ | Error: 空内容不得当作成功的直返 |
 | DR6 | DR6 HITL ask + 直返：批准后执行并直返，恢复流不再调用模型 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| DR7 | DR7 同批混合调用不短路：直返工具与普通工具同一步执行后整批回喂模型 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoEqual[2m([22m[32mexpected[39m[2m) // deep equality[22m |
+| DR7 | DR7 同批混合调用不短路：直返工具与普通工具同一步执行后整批回喂模型 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 | DR8 | DR8 /tools 的 directReturn 标记与 config.yaml 声明一致 | ❌ | Error: render_confirm_card 应标记直返 |
 | DR9 | DR9 纯图片直返：无文本信号时框架补发直返完成信号，history 保留图片块 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
 | F1 | F1 文档上传→工作区注入→读文件 | ✅ |  |
@@ -57,21 +57,21 @@
 | FW1 | FW1 A2A 规范槽位（{userId}:{sid}）列表/详情可见、删除无孤儿行 | 🚫 | 直查 agent_state 槽位行（SUBSTRING_INDEX 双臂）与删除零孤儿 |
 | FW2 | FW2 老 Channel 形态槽位种子：列表/详情 updated_at 取自 agent_state、删除无孤儿 | 🚫 | 向 agent_state / session_user 直插种子行后断言 updated_at 溯源 |
 | FW3 | FW3 V6 回填：自洽规范槽位入列且 updated_at 溯源 agent_state；三道守卫行均不入列 | 🚫 | Flyway baseline(5) 升级路径与 flyway_schema_history 版本列表 |
-| H1 | H1 ask 挂起与状态 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| H2 | H2 批准（confirm-stream） | ❌ | Error: HITL 恢复流缺少 tool_call_summary 兜底帧 |
+| H1 | H1 ask 挂起与状态 | ✅ |  |
+| H2 | H2 批准（confirm-stream） | ✅ |  |
 | H3 | H3 拒绝 | ✅ |  |
 | H4 | H4 重复确认 409 | ✅ |  |
 | H5 | H5 同步 confirm 批准 | ✅ |  |
 | H6 | H6 挂起期间新消息的行为（ASKING 态拒绝新 turn） | ✅ |  |
 | H8 | H8 UI 代理 ask 拦截 | ✅ |  |
-| HA1 | HA1 未压缩会话 history 合并视图契约与双源一致 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| HA2 | HA2 beforeId 游标全量遍历：不丢页、不重复、末页收敛 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| HA1 | HA1 未压缩会话 history 合并视图契约与双源一致 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mnot[2m.[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| HA2 | HA2 beforeId 游标全量遍历：不丢页、不重复、末页收敛 | ✅ |  |
 | HA3 | HA3 压缩摘要分隔条 + 未归档尾部双源合并 + 深翻页只走归档行 | 🚫 | 向 session_message 直插压缩归档行后断言合并视图 |
 | HA4 | HA4 SDK 合成提醒（后台子任务投递）不以 user 身份上屏 | 🚫 | 向 session_message 直插合成提醒行后断言过滤 |
 | HA5 | HA5 turn 执行中 history 即可见用户输入（回合起始归档） | ✅ |  |
-| HA6 | HA6 回合失败留痕：刷新后 history 可见失败原因（非孤儿提问） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"session_id":"e2e_e2e-mxe57dccmcff-ha6-mxe57g0q9","pendingConfirm":null,"files":[],"messages":[{"role":"user","content":"[E2E |
+| HA6 | HA6 回合失败留痕：刷新后 history 可见失败原因（非孤儿提问） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"session_id":"e2e_e2e-mxe9efbvrd1j-ha6-mxe9ehzn9","pendingConfirm":null,"files":[],"hasMore":false,"nextBeforeId":null,"conte |
 | HA7 | HA7 /Skill 注入区块不上屏：history 只显示用户原文 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
-| M1 | M1 TOOL_CALL_START 携带 ui 元数据 | ❌ | Error: 未收到 mcp__approval__show_application_form TOOL_CALL_START |
+| M1 | M1 TOOL_CALL_START 携带 ui 元数据 | ❌ | TypeError: Cannot read properties of undefined (reading 'resourceUri') |
 | — | M2/M3 UI 资源拉取与列表 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
 | M4 | M4 卡片工具代理（app_only 经代理可调） | ✅ |  |
 | M5 | M5 ui_context 静默注入系统提示 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
@@ -79,43 +79,43 @@
 | MEM1 | MEM1 记忆关断实例 /tools 契约：sdkInternal 无 memory_*，默认实例对照组在 | ❌ | Error: 关记忆不得误伤文件系统内置工具 |
 | MEM2 | MEM2 关断实例 [E2E:plain] 对话正常且无记忆提取后台 LLM 调用（卫生级） | ✅ |  |
 | MEM3 | MEM3 关断分支装配日志直证（disableMemoryHooks/disableMemoryTools 分支执行） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
-| MO1 | MO1 monitor 四端点真库冒烟：带 userId 范围的 EXISTS + COLLATE 槽位匹配不得 fail-soft | ❌ | SyntaxError: Unexpected end of JSON input |
+| MO1 | MO1 monitor 四端点真库冒烟：带 userId 范围的 EXISTS + COLLATE 槽位匹配不得 fail-soft | ❌ | Error: overview fail-soft：HTTP 404 {"error":"not_found","message":"请求的资源不存在: debug/monitor/overview"} |
 | MO2 | MO2 qa-export CSV 契约：BOM + 固定表头 + 轮次响应头 + 归属用户首列 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| PA1 | PA1 新会话预置轮：首帧 session_created；答案逐字下发；零 token 且不触达真实模型；标题照常由标题模型生成 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
+| PA1 | PA1 新会话预置轮：首帧 session_created；答案逐字下发；零 token 且不触达真实模型；标题照常由标题模型生成 | ❌ | Error: {"type":"error","error":"message or fileIds is required","session_id":"37a0c6c7-663f-4820-9b5e-445a31a90e96"} |
 | PA2 | PA2 预置问答即对话历史：后续真实提问的模型请求携带这组问答；history 为普通用户/助手消息 | 🚫 | 断言 session_message 表角色（落库断言部分） |
-| PA3 | PA3 参数校验：问题或答案空白、与 message 或 fileIds 并存均返回 error 帧；不启动轮次、不调模型、不认领会话 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
-| PA4 | PA4 已有会话追加预置轮：历史按序追加；他人会话写入被归属校验拒绝 | ❌ | Error: 流未收敛到终态帧（done/permission_ask/error） |
+| PA3 | PA3 参数校验：问题或答案空白、与 message 或 fileIds 并存均返回 error 帧；不启动轮次、不调模型、不认领会话 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| PA4 | PA4 已有会话追加预置轮：历史按序追加；他人会话写入被归属校验拒绝 | ❌ | Error: {"type":"error","error":"message or fileIds is required","session_id":"e2e_e2e-mxe9fn23asap-pa4-mxe9fn7v9"} |
 | Q86 | Q86 1 ask 段以 AGENT_END 自然收尾（4db16ba+ 新序） | ✅ |  |
-| RD1 | RD1 同 Redis 双实例前缀隔离：事件流与断线续传互不可见 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| RD2 | RD2 删除会话前缀互不影响：DELETE 只清本实例命名空间 | ❌ | Error: 前缀实例 DELETE 波及默认实例事件流（deleteSession 未走前缀） |
-| RD3 | RD3 前缀配置生效直证：门面启动日志 prefix 字段（含冒号规范化） | ❌ | Error: 前缀实例日志缺 RedisClient configured 行 |
+| RD1 | RD1 同 Redis 双实例前缀隔离：事件流与断线续传互不可见 | ✅ |  |
+| RD2 | RD2 删除会话前缀互不影响：DELETE 只清本实例命名空间 | ✅ |  |
+| RD3 | RD3 前缀配置生效直证：门面启动日志 prefix 字段（含冒号规范化） | ✅ |  |
 | S1 | S1 元数据端点全量暴露 | ✅ |  |
 | S2 | S2 单次流基础帧序 | ✅ |  |
 | S3 | S3 续会话上下文累积 | ✅ |  |
 | S4 | S4 内置工具调用 | ✅ |  |
-| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
-| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
-| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796707564288,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796707595319,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796707626361,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
 | S6 | S6 参数校验负例 | ✅ |  |
 | S7 | S7 线程生命周期管理 | ✅ |  |
 | S8 | S8 history 回放工具配对 | ✅ |  |
 | S9 | S9 首轮消息自动生成标题，手工标题后续不被覆盖 | ✅ |  |
-| SEC1 | SEC1 用户 A 会话对用户 B/匿名全端点不可见；B 的 chat 不得夺主 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| SEC2 | SEC2 subscribe/confirm 非归属 404（拒绝发生在租约获取前） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| SEC1 | SEC1 用户 A 会话对用户 B/匿名全端点不可见；B 的 chat 不得夺主 | ✅ |  |
+| SEC2 | SEC2 subscribe/confirm 非归属 404（拒绝发生在租约获取前） | ✅ |  |
 | SK1 | SK1 用户技能索引与明细端点契约 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| SK2 | SK2 /skills/available 按用户合并 L4：同名覆盖、独有补入、Header 优先、删除回落 | ❌ | SyntaxError: Unexpected end of JSON input |
-| SK3 | SK3 /skills/parse-refs 按用户合并解析 /Skill 引用 | ❌ | SyntaxError: Unexpected end of JSON input |
-| SK4 | SK4 禁用的包内技能不进 /available 与 parse-refs（恢复原状） | ❌ | SyntaxError: Unexpected end of JSON input |
-| SKL-L1 | SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢复全部 | ❌ | Error: token=SKL1-A-mxe57532g 的调用缺 SYSTEM 消息 |
+| SK2 | SK2 /skills/available 按用户合并 L4：同名覆盖、独有补入、Header 优先、删除回落 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| SK3 | SK3 /skills/parse-refs 按用户合并解析 /Skill 引用 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| SK4 | SK4 禁用的包内技能不进 /available 与 parse-refs（恢复原状） | ❌ | TypeError: (intermediate value).find is not a function |
+| SKL-L1 | SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢复全部 | ❌ | Error: token=SKL1-A-mxe9cujpg 的调用缺 SYSTEM 消息 |
 | SKL-L2 | SKL-L2 /agui 未开启实例不被服务（缺省关闭装配） | ✅ |  |
 | SP1 | SP1 阶段进度兜底帧序 + 回放 + 历史 | ❌ | Error: 帧序：AGENT_START,MODEL_CALL_START,TOOL_CALL_START,TOOL_CALL_DELTA,TOOL_CALL_DELTA,TOOL_CALL_DELTA,TOOL_CALL_DELTA,TOOL_CALL_DELTA,TOOL_CALL_DELTA,TOOL_CALL |
 | TL-L1 | TL-L1 会话级工具白名单收敛进模型请求，下一轮恢复全集 | ❌ | Error: 白名单内 MCP 工具未进模型请求（metadata 传递链路断） |
-| TL-L2 | TL-L2 白名单外 MCP 工具调用不被执行，DENIED 结果注入会话归档 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| X1 | X1 前缀头下 file_ready.download_url 携带完整路径（含尾斜杠归一） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoMatch[2m([22m[32mexpected[39m[2m)[22m |
-| X2 | X2 agent-card url 头注入填充与对照（直连空串） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| X3 | X3 GET / endpoints 前缀化 + base_url（多值头取首） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| X4 | X4 /metadata includeDetails endpoints 前缀化 + base_url | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| X5 | X5 对照组：无头时 endpoints 根路径且无 base_url 键 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| TL-L2 | TL-L2 白名单外 MCP 工具调用不被执行，DENIED 结果注入会话归档 | ❌ | Error: 白名单外 bench_echo 被真实执行了（兜底防线失效） |
+| X1 | X1 前缀头下 file_ready.download_url 携带完整路径（含尾斜杠归一） | ✅ |  |
+| X2 | X2 agent-card url 头注入填充与对照（直连空串） | ✅ |  |
+| X3 | X3 GET / endpoints 前缀化 + base_url（多值头取首） | ✅ |  |
+| X4 | X4 /metadata includeDetails endpoints 前缀化 + base_url | ✅ |  |
+| X5 | X5 对照组：无头时 endpoints 根路径且无 base_url 键 | ✅ |  |
 
 ## api-models（✅ 0 / ❌ 7 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 7）
 
@@ -127,7 +127,7 @@
 | MOD4 | MOD4 新采样参数契约：provider 枚举/effort 格式/penalty 范围 400 与回显三态 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 | MOD5 | MOD5 系统模型视图：env 缺省下 provider 默认值与采样参数 null 归一 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 | MOD6 | MOD6 托管模型方言矩阵：采样参数在 LLM 请求体中的实际落点 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD7 | MOD7 env 路径大写 provider 归一：VLLM 注入落 vllm 方言分支而非 openai 兜底 | ❌ | SyntaxError: Unexpected end of JSON input |
+| MOD7 | MOD7 env 路径大写 provider 归一：VLLM 注入落 vllm 方言分支而非 openai 兜底 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
 
 ## api-multi（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 8，共 8）
 
@@ -287,8 +287,8 @@
 | U11 | U11 文件交付下载卡片与历史回放 | ⏭️ | 上游 skip/fixme |
 | U13 | U13 OAF 打包下载卡片（实时渲染 + 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
 | U14 | U14 会话模型切换：下拉选择→绑定生效→切会话恢复→新建重置 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| U15 | U15 压缩分隔条历史回放（归档合并视图渲染） | ❌ | Error: Table 'agent_framework_e2e.session_message' doesn't exist |
+| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ❌ | Error: {"error":"not_found","message":"请求的资源不存在: models"} |
+| U15 | U15 压缩分隔条历史回放（归档合并视图渲染） | ❌ | TimeoutError: locator.waitFor: Timeout 30000ms exceeded. |
 | U16 | U16 分段渲染顺序（开场文本先于工具组：实时流 + blocks 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
 | U17 | U17 /debug-agui/ 页面启动冒烟：无脚本错误，入口 JS/CSS 资源齐全且全部 200 | ✅ |  |
 | U18 | U18 阶段时间线渲染：兜底阶段帧落为 1 步，折叠态可来回切换 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |

@@ -9,29 +9,29 @@
     "version": "1.0.0",
     "description": "E2E 测试 agent（配合 mock LLM/MCP/沙箱，e2e-ci-plan §4.3）",
     "protocols": {
-      "oaf": "v0.8.0",
-      "a2ui": "v0.8",
-      "a2a": "1.0.0",
       "agent_protocol": {
-        "hitl": false,
-        "task_store": "",
+        "streaming": false,
         "enabled": false,
-        "streaming": false
-      }
+        "task_store": "",
+        "hitl": false
+      },
+      "a2a": "1.0.0",
+      "a2ui": "v0.8",
+      "oaf": "v0.8.0"
     },
     "oaf": {
-      "tools": [],
-      "mcp": 5,
+      "skills": 0,
       "sub_agents": 0,
-      "skills": 0
+      "mcp": 5,
+      "tools": []
     },
     "endpoints": {
-      "threads": "/threads",
-      "agent_card": "/.well-known/agent-card.json",
-      "health": "/health",
-      "jsonrpc": "/",
+      "debug": "/debug",
       "metadata": "/metadata",
-      "debug": "/debug"
+      "jsonrpc": "/",
+      "health": "/health",
+      "agent_card": "/.well-known/agent-card.json",
+      "threads": "/threads"
     },
     "engine": "AgentScope Java 2.0"
   }

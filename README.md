@@ -80,13 +80,18 @@ agent-framework-dsh/
 ```bash
 make install                 # pnpm workspace + dsh-home 软链
 make dump-config             # 验证 profile 组合（不启动）
-make test                    # 帧序列化单测
-make smoke                   # M0 冒烟（需本机 MySQL；默认 docker e2e-mysql:13306/agent_framework_dsh）
-make run                     # 启动（需 LLM_* / CHECKPOINT_*，见 scripts/boot.mjs）
+make test                    # 帧序列化单测 + 契约单测
+make smoke                   # 冒烟（需本机 MySQL + Redis；默认 docker e2e-mysql:13306 / e2e-redis:16379）
+make run                     # 启动（需 LLM_* / CHECKPOINT_* / AGENT_REDIS_URL，见 scripts/boot.mjs）
 ```
 
 环境变量同 AF C18 契约：`LLM_API_KEY/LLM_MODEL_ID/LLM_BASE_URL`（必填）、
 `CHECKPOINT_JDBC_URL/_USERNAME/_PASSWORD`、`SERVER_HOST/SERVER_PORT`、`AGENT_WORKSPACE_DIR`。
+**会话事件流自 P1 起落 Redis Streams（硬依赖，与 AF 同款）**：`AGENT_REDIS_URL`（缺省
+`redis://127.0.0.1:6379`）、`AGENT_REDIS_PREFIX`（多实例共用 Redis 时的键前缀，非空自动补冒号）、
+`AGENT_REDIS_COMMAND_TIMEOUT_MS` / `_CONNECT_TIMEOUT_MS`、`AGENT_REDIS_MAX_LEN_PER_STREAM`。
+Redis 不可用时 `/status` 回 503 `event_store_unavailable`、对话事件无法落库；`make smoke` /
+`make test-ask-deny` 在本机默认连 16379，其它环境用 `AGENT_REDIS_URL` 覆盖。
 
 ## AF 对齐验收（`e2e/af/`）
 
@@ -107,6 +112,23 @@ git blob 校验），只有 `scripts/` 换成拉起 dsh 的覆盖层。agent-man
 实况不手写：**[`e2e/af/PARITY.md`](e2e/af/PARITY.md)** 由 `e2e/af/report.mjs` 从每次实跑结果生成；
 `e2e/af/not-applicable.json` 单列不适用用例（直连数据库的 Java 内部实现——dsh 的表结构自有，只做接口级兼容）。
 旧入口 `e2e/run-af-e2e.sh` 只覆盖 S/F/H 三组，已被 `e2e/af/run.sh` 取代。
+
+**对外契约随阶段变化**（上文 M0 各节的旧描述以这里为准）：
+
+- **身份与归属**：请求者身份只认 `X-User-Id` 头（缺失 = 匿名 `debug-user`）；`/threads/chat` 的请求体
+  `userId` 只用于落归属行（头 > 请求体）。按 sessionId 访问的端点一律先校验归属，非归属 404
+  `thread_not_found`（不泄露存在性）；`subscribe` / `confirm-stream` 为 404 `request_rejected`。
+- **SSE 线上格式**：事件帧 `id:<seq>` + `data:<json>`（冒号后无空格）；每帧带 `session_id`、32 位 hex
+  事件 `id`、`replyId` / `turnId`（delta 帧改带 `blockId`）；`session_created` 只在新会话首帧出现。
+  帧面工具名恒为注册全名 `mcp__{server}__{tool}`，只有摘要文案用裸名。
+- **事件存储**：Redis Streams `sess:{sid}:events`（ID = `<seq>-0`，受 `AGENT_REDIS_PREFIX` 切分）+
+  `sess:{sid}:replies`；`/subscribe` = 回放 → `:connected` → 追赶 → 终态补帧（`done` / `interrupted` /
+  `error`）后关流。
+- **`/status`** 六态：`waiting_confirm` / `failed` / `working` / `interrupted` / `completed` / `idle`，
+  另带 `stopping`；`POST /threads/{sid}/stop` 为 202 / 404 / 409 / 503 四种出口。
+- **错误信封**：`{error, message}`；未匹配路径 404 `not_found`，URI 含 `;` 回 Spring Boot 默认错误体。
+- **`engine` 字段**：`/` 与 `/health` 的 `engine` 恒为 AF 的字面量 `AgentScope Java 2.0`（平台按同值
+  消费；profile 的 `engine` 配置可覆盖为真实自述）。
 
 **CI 门禁**（`.github/workflows/ci.yml`）：单元 + 契约单测 → M0 冒烟 → 钉版 checkout + `sync.sh` →
 `run.sh core` → `af-gate` → ask-deny 确定性回归。MySQL 与 Redis 由 service 容器提供。

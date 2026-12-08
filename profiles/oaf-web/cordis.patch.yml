@@ -67,17 +67,18 @@
         slug: !!js "process.env.AGENT_SLUG ?? 'oaf-dsh-agent'"
         version: !!js "process.env.AGENT_VERSION ?? '1.0.0'"
         description: !!js "process.env.AGENT_DESCRIPTION ?? 'OAF agent runtime (dsh parallel runtime, M0)'"
-        engine: 'DeepSeek Harness (dsh 0.2.0-rc.2)'
+        # health / 根路径的 engine 字段：缺省与 AF 逐字一致（平台按同值消费）；要如实自述时改此项
+        engine: 'AgentScope Java 2.0'
         # 系统模型（C18 LLM_* 契约）：程序化 create/resume 必须显式传 agentOptions
         # （dsh-agent-default-model 只服务 Host/传输面，不经 ctx.agents.create 路径）
         systemProvider: oaf-system
         systemModel: !!js "process.env.LLM_MODEL_ID ?? 'gpt-mock'"
-        # C7 多租户：userId 三来源（X-User-Id header > body.userId > debug-user），会话数据按 userId 命名空间
-        defaultUserId: debug-user
-        # turn 租约（C11）：M0 进程内互斥 + waiting 帧；跨副本 Redis 租约按设计列入 M2
+        # turn 队列（AF ChatStreamController）：同会话互斥，排队即发 waiting 帧；跨副本租约列入 P9
         queueTimeoutSeconds: !!js "Number(process.env.AGENT_QUEUE_TIMEOUT_SECONDS ?? 120)"
-        waitingFrameIntervalSeconds: 15
-        heartbeatIntervalSeconds: 20
+        waitingFrameIntervalSeconds: !!js "Number(process.env.AGENT_QUEUE_WAITING_INTERVAL_SECONDS ?? 15)"
+        heartbeatIntervalSeconds: !!js "Number(process.env.AGENT_SSE_HEARTBEAT_SECONDS ?? 20)"
+        # 单轮停止开关（AF agent.turn-stop.enabled）：false 时 POST /threads/{sid}/stop 回 503
+        turnStopEnabled: !!js "!['false', '0', 'no', 'off'].includes(String(process.env.AGENT_TURN_STOP_ENABLED ?? 'true').trim().toLowerCase())"
 
 # ── OAF 包加载（C4）：AGENTS.md 提示词 + mcp-configs MCP 桥 + 权限/ui/skills 元数据 ──
 - insert:

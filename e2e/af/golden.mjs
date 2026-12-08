@@ -49,7 +49,14 @@ const sh = (cwd, script) => execFileSync('bash', ['-c', script], { cwd, stdio: '
 /** 把 text/event-stream 文本解析为帧序列：data 帧 → {seq, data}，注释帧 → {comment}（:hb 心跳丢弃）。 */
 function parseSse(text) {
   const frames = [];
-  const wire = { dataSep: null };
+  // wire.skeleton：开头若干行的骨架（data 负载换成 <json>），钉死 id:/data:/注释帧的空格与换行——
+  // 上游解析器对这些都容忍，但 1:1 要看原文
+  const wire = {
+    dataSep: null,
+    skeleton: text.split('\n').slice(0, 16)
+      .map(line => (line.startsWith('data:') ? `${line.slice(0, 5)}${/^\s*/.exec(line.slice(5))[0]}<json>` : line))
+      .join('\n'),
+  };
   let seq;
   for (let line of text.split('\n')) {
     if (line.endsWith('\r')) line = line.slice(0, -1);

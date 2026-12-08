@@ -1,24 +1,28 @@
 {
   "name": "@oaf/oaf-server",
   "version": "0.1.0-m0",
-  "description": "OAF 对外面插件：threads/chat SSE（AF 帧词表）+ subscribe/status + health + 事件镜像（设计 §5.1/§5.2）",
+  "description": "OAF 对外面插件：threads/chat SSE（AF 帧词表）+ subscribe/status/stop + 会话/文件/A2A/MCP Apps 面（对齐 AF 钉版基线，验收见 e2e/af/PARITY.md）",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./frames": "./lib/frames.js",
+    "./status": "./lib/status.js",
+    "./tailer": "./lib/tailer.js",
+    "./http": "./lib/http.js",
+    "./sse": "./lib/sse.js",
     "./package.json": "./package.json"
   },
   "files": [
-    "lib/index.js",
-    "lib/frames.js"
+    "lib"
   ],
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/cordis": "~4.0.4",
+    "@deepseek-ai/dsh-attachment": "0.2.0-rc.2",
     "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
     "@deepseek-ai/schemastery": "~3.18.4",
     "@oaf/oaf-common": "workspace:*",
-    "@deepseek-ai/dsh-attachment": "0.2.0-rc.2"
+    "@oaf/oaf-contract": "workspace:*"
   }
 }

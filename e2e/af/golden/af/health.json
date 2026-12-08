@@ -4,12 +4,12 @@
     "content-type": "application/json"
   },
   "body": {
-    "agent": "E2E Test Agent",
-    "slug": "agentmanager/e2e-agent",
-    "status": "healthy",
-    "version": "1.0.0",
-    "tenant_prefix": "agentmanager/e2e-agent",
+    "llm_configured": true,
     "engine": "AgentScope Java 2.0",
-    "llm_configured": true
+    "tenant_prefix": "agentmanager/e2e-agent",
+    "version": "1.0.0",
+    "status": "healthy",
+    "slug": "agentmanager/e2e-agent",
+    "agent": "E2E Test Agent"
   }
 }

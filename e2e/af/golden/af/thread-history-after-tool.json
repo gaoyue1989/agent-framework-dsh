@@ -1,0 +1,67 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-tool",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:tool:echo](oaf-golden-echo)",
+        "msg_id": "ff56ad96-9c05-497a-a716-2dc7bfc86181",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "ce81c1af-e884-4586-821f-5ec9399f22f2_fbcaa82d67d64780aeb553de75c1fa04",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在执行相关工具操作"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_4f96dfb181ad41858aebad96",
+            "name": "echo",
+            "input": {
+              "text": "端到端回显内容"
+            },
+            "summary": "echo 端到端回显内容",
+            "state": "success",
+            "output": "\"echo: 端到端回显内容\""
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_4f96dfb181ad41858aebad96",
+            "name": "echo"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "7b824468-387b-48cc-912e-51c676e7256d"
+      },
+      {
+        "role": "assistant",
+        "content": "echo 工具已成功回显内容：\"端到端回显内容\"。",
+        "msg_id": "af8a2fd1-eccf-4d2a-8f6c-bdc1e681d7c9_48e9912ee6414bbf8313d1c74cca3ad6",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "echo 工具已成功回显内容：\"端到端回显内容\"。"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "7b824468-387b-48cc-912e-51c676e7256d"
+      }
+    ]
+  }
+}

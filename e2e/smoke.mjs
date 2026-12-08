@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 /**
  * M0 冒烟 e2e（设计文档 §9 M0 验收口径：profile + webserver + 单 turn 对话 +
- * SSE 三帧 + MySQL 落事件；扩展钉：durable SSE 续传 / 五态 status / 冷恢复 / 多用户隔离）。
+ * SSE 帧 + MySQL 落事件；扩展钉：durable SSE 续传 / 六态 status / 冷恢复 / 多用户隔离）。
+ *
+ * 契约口径 = AF 钉版基线（e2e/af/AF_BASELINE）：SSE 事件帧 `id:<seq>` + `data:<json>`、
+ * 控制帧无 id 行；每帧带 session_id / 32 位 hex id / replyId / turnId；会话事件落 Redis Streams
+ * `sess:{sid}:events`（ID = `<seq>-0`）。逐帧的键序与稳定字段见 test/frames.test.mjs（金标准驱动）。
  *
  * 编排：起 mock LLM（复用 agent-framework e2e 录制回放引擎，零密钥）→ 清库 →
  * 起 dsh oaf-web → 断言 → 冷恢复 → 断言 → 收尾。
  *
- * 环境前置：本机 MySQL（MYSQL_URL 指定库，默认 docker e2e-mysql 13306 的 agent_framework_dsh，
- * 库不存在会自动创建）；1521 之外端口均可经 env 覆盖。
+ * 环境前置：本机 MySQL（CHECKPOINT_JDBC_URL 指定库，默认 docker e2e-mysql 13306 的
+ * agent_framework_dsh，库不存在会自动创建）+ Redis（AGENT_REDIS_URL，默认 docker e2e-redis 16379）；
+ * 端口均可经 env 覆盖。
  *
  * 运行：node e2e/smoke.mjs   （或 make smoke）
  */
@@ -16,6 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { RespConnection, parseRedisUrl } from '@oaf/oaf-common/resp';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 上游套件缺省取 e2e/af/sync.sh 的物化目录（钉版基线）；未物化时回落到旧的模块内布局
@@ -39,6 +45,9 @@ const K8S_MYSQL = {
   user: process.env.OAF_K8S_MYSQL_USER ?? 'oaf_dsh',
   pass: process.env.OAF_K8S_MYSQL_PASSWORD ?? 'OafDsh2026',
 };
+/** Redis（会话事件流，AF 核心组硬依赖）：本机 docker e2e-redis 16379；CI 由 AGENT_REDIS_URL 指向 service 端口。 */
+const REDIS_URL = process.env.AGENT_REDIS_URL ?? 'redis://127.0.0.1:16379';
+
 const MYSQL = {
   url: process.env.CHECKPOINT_JDBC_URL ?? 'jdbc:mysql://127.0.0.1:13306/agent_framework_dsh',
   user: process.env.CHECKPOINT_USERNAME ?? 'e2e',
@@ -54,7 +63,20 @@ const RUNTIME_ENV = {
   CHECKPOINT_JDBC_URL: MYSQL.url,
   CHECKPOINT_USERNAME: MYSQL.user,
   CHECKPOINT_PASSWORD: MYSQL.pass,
+  AGENT_REDIS_URL: REDIS_URL,
 };
+
+/** Redis 断言通道（会话事件流存 Redis Streams；与运行时同一 URL 契约）。 */
+async function redisCmd(name, ...args) {
+  const parsed = parseRedisUrl(REDIS_URL);
+  if (!parsed) throw new Error(`AGENT_REDIS_URL 解析失败: ${REDIS_URL}`);
+  const conn = new RespConnection(parsed);
+  try {
+    return await conn.cmd(name, ...args);
+  } finally {
+    conn.close();
+  }
+}
 
 let passCount = 0;
 const failures = [];
@@ -97,18 +119,25 @@ async function dockerMySql(sql) {
   return dbQuery(sql);
 }
 
-async function getJson(pathname) {
-  const res = await fetch(`${BASE}${pathname}`);
+async function getJson(pathname, headers = {}) {
+  const res = await fetch(`${BASE}${pathname}`, { headers });
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-/** 读 SSE 流到终止条件；返回 {frames(含 seq), controlFrames, raw}。 */
+/**
+ * 读 SSE 流到终止条件；返回 {status, frames(含 seq), controls, raw}。
+ * 线上格式（AF）：事件帧 `id:<seq>` + `data:<json>`（冒号后无空格）；控制帧只有 data 行；
+ * 注释帧（:connected / :hb）不触发 onmessage，跳过。
+ */
 async function readSse(pathname, { body, headers = {}, maxMs = 90_000 } = {}) {
   const res = await fetch(`${BASE}${pathname}`, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (!/^text\/event-stream/.test(res.headers.get('content-type') ?? '')) {
+    return { status: res.status, frames: [], controls: [], raw: '', json: await res.json().catch(() => null) };
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let raw = '';
@@ -133,9 +162,9 @@ async function readSse(pathname, { body, headers = {}, maxMs = 90_000 } = {}) {
   const controls = [];
   let seq = null;
   for (const line of raw.split('\n')) {
-    if (line.startsWith('id: ')) seq = Number(line.slice(4));
-    else if (line.startsWith('data: ')) {
-      const payload = JSON.parse(line.slice(6));
+    if (line.startsWith('id:')) seq = Number(line.slice(3));
+    else if (line.startsWith('data:')) {
+      const payload = JSON.parse(line.slice(5));
       if (seq !== null) frames.push({ seq, payload });
       else controls.push(payload);
       seq = null;
@@ -295,29 +324,34 @@ try {
   await startRuntime('boot');
   console.log('▶ M0 冒烟断言');
 
-  // 3.1 health/root 契约（AF §6.1/6.2 形状）
+  // 3.1 health/root 契约（AF HealthController / InfoController；engine 为 AF 的字面量）
   const health = await getJson('/health');
   check('GET /health 契约', health.status === 200 && health.body.status === 'healthy'
-    && typeof health.body.llm_configured === 'boolean' && health.body.tenant_prefix === 'oaf-dsh-agent',
+    && health.body.engine === 'AgentScope Java 2.0' && health.body.llm_configured === true
+    && health.body.tenant_prefix === 'oaf-dsh-agent',
   JSON.stringify(health.body));
   const root = await getJson('/');
-  check('GET / 服务信息契约', root.status === 200 && root.body.protocols?.oaf === 'v0.8.0' && root.body.engine?.includes('dsh'));
+  check('GET / 服务信息契约', root.status === 200 && root.body.protocols?.oaf === 'v0.8.0'
+    && root.body.engine === 'AgentScope Java 2.0', JSON.stringify(root.body));
+
+  // 请求者身份 = X-User-Id 头（AF SessionAccessGuard）：归属校验只认头，chat 请求体的 userId 只落归属行
+  const ALICE = { 'X-User-Id': 'alice' };
 
   // 3.2 新会话单 turn：帧序列 + delta 拼接 == 录制件原文（R3 一致性锚）
   const fixture = JSON.parse(readFileSync(path.join(AF_E2E, 'mock', 'fixtures', 'llm', 'plain.json'), 'utf8'));
   const chat = await readSse('/threads/chat', {
-    body: { message: '[E2E:plain] 你好', userId: 'alice' },
+    body: { message: '[E2E:plain] 你好', userId: 'alice' }, headers: ALICE,
   });
   const types = chat.frames.map((f) => f.payload.type);
   const sid = chat.controls.find((c) => c.type === 'session_created')?.session_id;
-  check('首帧为 session_created（控制帧无 seq）', Boolean(sid));
+  check('新会话首帧为 session_created（控制帧无 id 行）', Boolean(sid) && chat.raw.startsWith('data:{"type":"session_created"'));
   // 期望帧序列从录制件推导：DELTA 帧数随录制 chunk 切分变化，其余帧型固定
   const fixtureChunks = fixture.calls[0].chunks.filter((c) => c !== '[DONE]')
     .filter((c) => (JSON.parse(c)?.choices?.[0]?.delta?.content ?? '') !== '');
   const expectedTypes = [
     'AGENT_START', 'MODEL_CALL_START', 'TEXT_BLOCK_START',
     ...fixtureChunks.map(() => 'TEXT_BLOCK_DELTA'),
-    'TEXT_BLOCK_END', 'MODEL_CALL_END', 'AGENT_END',
+    'TEXT_BLOCK_END', 'MODEL_CALL_END', 'AGENT_RESULT', 'AGENT_END',
   ];
   check('帧类型序列与 AF A.1 时序一致（DELTA 数 = 录制件 chunk 数）', JSON.stringify(types) === JSON.stringify(expectedTypes),
     types.join(' → '));
@@ -331,51 +365,182 @@ try {
     .join('');
   check('TEXT_BLOCK_DELTA 拼接 == 录制件回放原文（R3 锚）', deltas === expectedText.trim(),
     `got=${JSON.stringify(deltas)} want=${JSON.stringify(expectedText.trim())}`);
-  check('每帧带 replyId 与 id（e{seq}）', chat.frames.every((f) => f.payload.replyId === 'r1' && f.payload.id === `e${f.seq}`));
-  const modelEnd = chat.frames.find((f) => f.payload.type === 'MODEL_CALL_END')?.payload;
-  check('MODEL_CALL_END 携带 token 三字段（AF 契约）', modelEnd
-    && Number.isFinite(modelEnd.inputTokens) && Number.isFinite(modelEnd.outputTokens) && Number.isFinite(modelEnd.totalTokens),
-  JSON.stringify(modelEnd));
 
-  // 3.3 MySQL 落事件（M0 验收硬指标）
+  // 帧信封（AF SDK 帧）：每帧 session_id + 32 位 hex 事件 id；replyId / turnId 按帧级归属
+  const byType = (t) => chat.frames.find((f) => f.payload.type === t)?.payload;
+  const first = chat.frames[0]?.payload ?? {};
+  const turnId = first.turnId;
+  const stepReplyId = byType('MODEL_CALL_START')?.replyId;
+  const hex32 = /^[0-9a-f]{32}$/;
+  const uuid = /^[0-9a-f-]{36}$/;
+  check('每帧带 session_id 与 32 位 hex 事件 id', chat.frames.length > 0
+    && chat.frames.every((f) => f.payload.session_id === sid && hex32.test(f.payload.id)));
+  check('AGENT_START.created_at 为毫秒时间戳；turnId 为 UUID', Number.isInteger(first.created_at)
+    && uuid.test(turnId ?? ''));
+  check('非 delta 帧带 turnId；delta 帧只带 blockId（不带 turnId）',
+    chat.frames.filter((f) => !f.payload.type.endsWith('_DELTA')).every((f) => f.payload.turnId === turnId)
+    && chat.frames.filter((f) => f.payload.type.endsWith('_DELTA'))
+      .every((f) => f.payload.blockId === 'text' && f.payload.turnId === undefined));
+  // replyId 归属（AF 契约）：AGENT_START 自带 agent 级 id；turn 级帧 = turnId；
+  // 模型调用级帧（MODEL_CALL_* 与 delta）= 步级 id
+  check('replyId 归属：AGENT_START 自带 id；turn 级帧 = turnId；模型调用级帧与 delta = 步级 replyId',
+    hex32.test(first.replyId ?? '') && first.replyId !== turnId
+    && ['TEXT_BLOCK_START', 'TEXT_BLOCK_END', 'AGENT_RESULT', 'AGENT_END'].every((t) => byType(t)?.replyId === turnId)
+    && hex32.test(stepReplyId ?? '') && stepReplyId !== turnId && stepReplyId !== first.replyId
+    && ['MODEL_CALL_START', 'MODEL_CALL_END', 'TEXT_BLOCK_DELTA'].every((t) => byType(t)?.replyId === stepReplyId),
+    `start=${first.replyId} turnId=${turnId} step=${stepReplyId}`);
+  const modelEnd = byType('MODEL_CALL_END');
+  check('MODEL_CALL_END 携带 inputTokens/outputTokens/cachedTokens/totalTokens（AF 契约）', modelEnd
+    && Number.isFinite(modelEnd.inputTokens) && Number.isFinite(modelEnd.outputTokens)
+    && Number.isFinite(modelEnd.cachedTokens) && Number.isFinite(modelEnd.totalTokens)
+    && modelEnd.inputTokens + modelEnd.outputTokens === modelEnd.totalTokens,
+  JSON.stringify(modelEnd));
+  const agentEnd = byType('AGENT_END');
+  check('AGENT_END 携带 usage（五键）与 elapsed_ms', agentEnd
+    && Object.keys(agentEnd.usage ?? {}).join() === 'input_tokens,cached_tokens,output_tokens,total_tokens,model_calls'
+    && agentEnd.usage.model_calls === 1 && Number.isFinite(agentEnd.elapsed_ms) && agentEnd.elapsed_ms >= 0,
+  JSON.stringify(agentEnd));
+  check('对话流在 AGENT_END 后关流（不追加 done）', types.at(-1) === 'AGENT_END'
+    && !chat.controls.some((c) => c.type === 'done'));
+
+  // 3.3 落库：dsh 会话日志落 MySQL（agent 状态源）；对外事件落 Redis Streams（回放源，AF 同款键布局）
   check('dsh 会话日志落 MySQL（session_log ≥ 1 行）', (await mysqlCount('dsh_session_log', `WHERE session_id='${sid}'`)) >= 1);
   check('dsh 会话头落 MySQL（session_header = 1 行）', (await mysqlCount('dsh_session_header', `WHERE session_id='${sid}'`)) === 1);
-  const mirrorRows = await mysqlCount('session_event', `WHERE session_id='${sid}'`);
-  check('AF 事件镜像落 MySQL（seq 连续无洞）', mirrorRows === chat.frames.length, `mirror=${mirrorRows} frames=${chat.frames.length}`);
+  const stream = await redisCmd('XRANGE', `sess:${sid}:events`, '-', '+');
+  check('会话事件落 Redis Streams（sess:{sid}:events，条数 = 帧数）', stream.length === chat.frames.length,
+    `rows=${stream.length} frames=${chat.frames.length}`);
+  const field = (body, name) => body[body.indexOf(name) + 1];
+  check('Stream ID = <seq>-0；字段 t/r/p = 类型/turnId/线上帧', stream.every(([id, body], i) => id === `${i + 1}-0`
+    && field(body, 't') === types[i] && field(body, 'r') === turnId
+    && JSON.parse(field(body, 'p')).type === types[i]));
 
-  // 3.4 durable SSE：afterSeq 续传 + done 收尾（AF C3）
-  const sub = await readSse(`/threads/${sid}/subscribe?afterSeq=5`);
+  // 3.4 durable SSE：回放 → :connected → done 收尾（AF SessionEventTailer）
+  const sub = await readSse(`/threads/${sid}/subscribe?afterSeq=5`, { headers: ALICE });
   check('subscribe 从 afterSeq 严格续传', sub.frames.length === chat.frames.length - 5
     && sub.frames.every((f, i) => f.seq === 6 + i), JSON.stringify(sub.frames.map((f) => f.seq)));
-  check('已完成 turn 追加 done 帧并关流', sub.controls.some((c) => c.type === 'done'));
-  const subAll = await readSse(`/threads/${sid}/subscribe`);
+  check('subscribe 帧序：回放在前、就绪注释 :connected 在后', sub.raw.startsWith('id:6\ndata:')
+    && sub.raw.indexOf(':connected\n\n') > sub.raw.lastIndexOf('id:'));
+  check('已完成 turn 追加 done 帧并关流', sub.controls.some((c) => c.type === 'done')
+    && sub.raw.trimEnd().endsWith('data:{"type":"done"}'));
+  const subAll = await readSse(`/threads/${sid}/subscribe`, { headers: ALICE });
   check('subscribe 从头回放 = chat 全量帧', subAll.frames.length === chat.frames.length);
 
-  // 3.5 status 五态（AF C3）
-  const st = await getJson(`/threads/${sid}/status`);
-  check('status=completed + latest_event_seq', st.status === 200 && st.body.state === 'completed'
-    && st.body.latest_event_seq === chat.frames.length && st.body.pending_confirm === '',
+  // 3.5 status 六态（AF SessionStreamController.status）
+  const st = await getJson(`/threads/${sid}/status`, ALICE);
+  check('status=completed + latest_event_seq + reply_id', st.status === 200 && st.body.state === 'completed'
+    && st.body.stopping === false && st.body.latest_event_seq === chat.frames.length
+    && st.body.pending_confirm === '' && st.body.error === '' && st.body.reply_id === turnId,
   JSON.stringify(st.body));
-  const stIdle = await getJson(`/threads/${crypto.randomUUID()}/status`);
-  check('未知会话 status=idle', stIdle.body.state === 'idle' && stIdle.body.latest_event_seq === 0);
+  check('status 字段集', Object.keys(st.body ?? {}).sort().join() === 'error,latest_event_seq,pending_confirm,reply_id,session_id,state,stopping');
+  const stIdle = await getJson(`/threads/${crypto.randomUUID()}/status`, ALICE);
+  check('未知会话 status=idle', stIdle.status === 200 && stIdle.body.state === 'idle'
+    && stIdle.body.latest_event_seq === 0 && stIdle.body.reply_id === '');
 
-  // 3.6 多用户隔离：不同 userId 会话互不可见（AF C7 最小面）
-  await readSse('/threads/chat', { body: { message: '[E2E:plain] bob 的会话', userId: 'bob' } });
-  const aliceThreads = await getJson('/threads?userId=alice');
-  check('/threads 按 userId 过滤（C7）', aliceThreads.body.length === 1
+  // 3.6 多用户隔离：不同 userId 会话互不可见（AF C7 最小面）+ 归属校验（issue #158）
+  await readSse('/threads/chat', { body: { message: '[E2E:plain] bob 的会话', userId: 'bob' }, headers: { 'X-User-Id': 'bob' } });
+  const aliceThreads = await getJson('/threads?userId=alice', ALICE);
+  check('/threads 按 userId 过滤（C7）', Array.isArray(aliceThreads.body) && aliceThreads.body.length === 1
     && aliceThreads.body[0].user_id === 'alice' && aliceThreads.body[0].session_id === sid,
   JSON.stringify(aliceThreads.body));
+  const stOther = await fetch(`${BASE}/threads/${sid}/status`, { headers: { 'X-User-Id': 'bob' } });
+  check('非归属用户按 sessionId 访问 → 404 thread_not_found（不泄露存在性）', stOther.status === 404
+    && (await stOther.json()).error === 'thread_not_found');
 
-  // 3.7 M0 声明边界（诚实契约钉）
-  const noMsg = await fetch(`${BASE}/threads/chat`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: 'alice' }),
-  });
-  check('空请求体 → 400', noMsg.status === 400);
+  // 3.7 入口校验（AF ChatStreamController）：空消息走流内 error；缺请求体走 400 信封
+  const noMsg = await readSse('/threads/chat', { body: { userId: 'alice' }, headers: ALICE });
+  check('空消息 → HTTP 200 + 流内 error（message or fileIds is required）', noMsg.status === 200
+    && noMsg.controls.length === 1 && noMsg.controls[0].type === 'error'
+    && noMsg.controls[0].error === 'message or fileIds is required', noMsg.raw);
+  const noBody = await fetch(`${BASE}/threads/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+  check('缺请求体 → 400 bad_request', noBody.status === 400 && (await noBody.json()).error === 'bad_request');
   const files = await fetch(`${BASE}/threads/chat`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileIds: ['不存在的id'] }),
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...ALICE },
+    body: JSON.stringify({ fileIds: ['不存在的id'], userId: 'alice' }),
   });
   // M1 已落地：fileIds 物化失败不阻断（该 id 无 file_asset 行 → 降级为纯文本 turn 正常完成）
   check('fileIds 未知 id 容错（M1 物化降级）', files.status === 200);
+  await files.body?.cancel().catch(() => {});
+
+  // 3.7b 路由覆盖（回归钉）：每个已装配端点至少执行一次——重构遗留的运行时引用错误
+  //      （如根路径的 POST 被 GET 处理器吞掉、处理器里残留未定义标识）在冒烟即红，不必等上游全量 e2e
+  const post = (pathname, body, headers = {}) => fetch(`${BASE}${pathname}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(90_000),
+  });
+  const a2aMessage = (text, sessionId) => ({
+    kind: 'message', messageId: crypto.randomUUID(), role: 'user', blocking: true,
+    parts: [{ kind: 'text', text }], metadata: { userId: 'a2a-smoke', sessionId },
+  });
+  const a2aSid = `a2a-smoke-${crypto.randomUUID()}`;
+  // GET / = 服务信息、POST / = A2A JSON-RPC（同一根路径按方法分流）
+  const sent = await post('/', { jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: a2aMessage('[E2E:plain]', a2aSid) } });
+  const sentBody = await sent.json().catch(() => null);
+  check('POST / = A2A JSON-RPC：message/send 回 result（agent 消息、无 error）', sent.status === 200
+    && sentBody?.jsonrpc === '2.0' && sentBody.result?.kind === 'message' && sentBody.result?.role === 'agent'
+    && String(sentBody.result?.parts?.[0]?.text ?? '').length > 0 && sentBody.result?.contextId === a2aSid
+    && sentBody.error === undefined, JSON.stringify(sentBody).slice(0, 300));
+  const streamed = await post('/', { jsonrpc: '2.0', id: 2, method: 'message/stream', params: { message: a2aMessage('[E2E:plain]', a2aSid) } });
+  const streamText = await streamed.text();
+  const a2aUpdates = streamText.split('\n').filter((l) => l.startsWith('data:'))
+    .map((l) => JSON.parse(l.slice(5)).result);
+  check('A2A message/stream：SSE 状态帧 working → completed(final) 后关流', streamed.status === 200
+    && a2aUpdates.length >= 2 && a2aUpdates[0]?.kind === 'status-update'
+    && a2aUpdates[0]?.status?.state === 'working' && a2aUpdates[0]?.final === false
+    && a2aUpdates.at(-1)?.status?.state === 'completed' && a2aUpdates.at(-1)?.final === true
+    && a2aUpdates.every((u) => u.taskId === a2aUpdates[0].taskId), streamText.slice(0, 300));
+  const task = await post('/', { jsonrpc: '2.0', id: 3, method: 'tasks/get', params: { id: a2aUpdates.at(-1)?.taskId } });
+  const taskBody = await task.json().catch(() => null);
+  check('A2A tasks/get：方法已路由（非 -32601），回 task 快照', task.status === 200
+    && taskBody?.result?.kind === 'task' && taskBody?.error?.code !== -32601, JSON.stringify(taskBody).slice(0, 200));
+  const unknownMethod = await post('/', { jsonrpc: '2.0', id: 4, method: 'no/such-method', params: {} });
+  check('A2A 未知方法 → -32601 Method not found', (await unknownMethod.json().catch(() => null))?.error?.code === -32601);
+  const a2aCalls = await getJson(`/threads/${a2aSid}/llm-calls`, { 'X-User-Id': 'a2a-smoke' });
+  const a2aFirst = a2aCalls.body?.calls?.[0] ?? {};
+  check('A2A 轮的 llm-calls 按 metadata.sessionId 反查非空（上游 e2e A5/A6 同款）', a2aCalls.status === 200
+    && a2aCalls.body?.session_id === a2aSid && a2aCalls.body.calls.length >= 2
+    && String(a2aFirst.call_id).startsWith('call-') && Number(a2aFirst.timestamp) > 0
+    && a2aCalls.body.calls.some((c) => c.request?.messages?.some((m) => m.role === 'USER' && String(m.content).includes('[E2E:plain]')))
+    && ['input_tokens', 'output_tokens', 'total_tokens'].every((k) => Number(a2aFirst.response?.usage?.[k]) >= 0),
+  JSON.stringify(a2aCalls.body).slice(0, 400));
+
+  // 线程 CRUD / 只读端点 / 文件负例：逐个执行（字段级形状由金标准与上游 e2e 把关）
+  const detail = await getJson(`/threads/${sid}`, ALICE);
+  check('GET /threads/{sid} 详情可达', detail.status === 200 && detail.body?.session_id === sid, JSON.stringify(detail.body).slice(0, 200));
+  const hist = await getJson(`/threads/${sid}/history`, ALICE);
+  check('GET /threads/{sid}/history 可达', hist.status === 200 && Array.isArray(hist.body?.messages));
+  const calls = await getJson(`/threads/${sid}/llm-calls`, ALICE);
+  check('GET /threads/{sid}/llm-calls 非空（call- 前缀 / USER 消息 / usage 三键）', calls.status === 200
+    && calls.body?.session_id === sid && calls.body.calls.length > 0
+    && calls.body.calls[0].call_id.startsWith('call-') && Number(calls.body.calls[0].timestamp) > 0
+    && calls.body.calls[0].request.messages.some((m) => m.role === 'USER' && m.content.includes('[E2E:plain]'))
+    && ['input_tokens', 'output_tokens', 'total_tokens'].every((k) => Number(calls.body.calls[0].response.usage[k]) >= 0),
+  JSON.stringify(calls.body).slice(0, 400));
+  const patched = await fetch(`${BASE}/threads/${sid}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json', ...ALICE }, body: JSON.stringify({ title: '冒烟手工标题' }),
+  });
+  const patchedBody = await patched.json().catch(() => null);
+  check('PATCH /threads/{sid} 改标题', patched.status === 200 && patchedBody?.title === '冒烟手工标题', JSON.stringify(patchedBody));
+  const stopIdle = await post(`/threads/${sid}/stop`, undefined, ALICE);
+  check('POST /threads/{sid}/stop（空闲）→ 404 nothing_to_stop', stopIdle.status === 404
+    && (await stopIdle.json().catch(() => null))?.error === 'nothing_to_stop');
+  for (const [label, pathname, shapeOk] of [
+    ['GET /metadata', '/metadata', (b) => typeof b.name === 'string' && Array.isArray(b.skills)],
+    ['GET /metadata?includeDetails=true', '/metadata?includeDetails=true', (b) => b.tools !== undefined && b.subAgents !== undefined],
+    ['GET /.well-known/agent-card.json', '/.well-known/agent-card.json', (b) => typeof b.name === 'string' && Array.isArray(b.skills)],
+    ['GET /tools', '/tools', (b) => Array.isArray(b.tools)],
+    ['GET /tools?includeInternal=true', '/tools?includeInternal=true', (b) => Array.isArray(b.sdkInternal)],
+    ['GET /mcp', '/mcp', (b) => Array.isArray(b)],
+    ['GET /skills', '/skills', (b) => Array.isArray(b)],
+    ['GET /system-prompt', '/system-prompt', (b) => typeof b.system_prompt === 'string' && typeof b.base_prompt === 'string'],
+  ]) {
+    const r = await getJson(pathname);
+    check(`${label} 可达且形状可解析`, r.status === 200 && r.body !== null && shapeOk(r.body), JSON.stringify(r.body).slice(0, 200));
+  }
+  const notUuid = await fetch(`${BASE}/files/not-a-uuid`);
+  check('GET /files/<非 UUID> → 400', notUuid.status === 400);
+  const missingFile = await fetch(`${BASE}/files/${crypto.randomUUID()}`);
+  check('GET /files/<随机 UUID> → 404', missingFile.status === 404);
 
   // 3.8 冷恢复：杀运行时 → 重启 → 同 sessionId 续聊（C10+C11 持久化语义；
   //     k8s 驱动 = Pod 强杀由 Deployment 重建，即真实故障接管路径）
@@ -383,16 +548,20 @@ try {
   await stopRuntime();
   await startRuntime('resume');
   const resumed = await readSse('/threads/chat', {
-    body: { message: '[E2E:plain] 第二轮', userId: 'alice', sessionId: sid },
+    body: { message: '[E2E:plain] 第二轮', userId: 'alice', sessionId: sid }, headers: ALICE,
   });
   const resumedTypes = resumed.frames.map((f) => f.payload.type);
   check('重启后续聊无 session_created', !resumed.controls.some((c) => c.type === 'session_created'));
-  check('冷恢复 turn 计数续接（replyId=r2）', resumedTypes[0] === 'AGENT_START' && resumed.frames[0].payload.replyId === 'r2',
-  resumed.frames[0]?.payload?.replyId);
-  check('冷恢复镜像 seq 续接（首帧 = 前段末帧 + 1）', resumed.frames[0]?.seq === chat.frames.length + 1,
-  `first=${resumed.frames[0]?.seq} prevMax=${chat.frames.length}`);
+  check('冷恢复开新 turn（首帧 AGENT_START，turnId 换新）', resumedTypes[0] === 'AGENT_START'
+    && uuid.test(resumed.frames[0]?.payload?.turnId ?? '') && resumed.frames[0]?.payload?.turnId !== turnId,
+  resumed.frames[0]?.payload?.turnId);
+  check('冷恢复 seq 续接（首帧 = 前段末帧 + 1）', resumed.frames[0]?.seq === chat.frames.length + 1,
+    `first=${resumed.frames[0]?.seq} prevMax=${chat.frames.length}`);
   check('冷恢复 dsh 日志续写', (await mysqlCount('dsh_session_log', `WHERE session_id='${sid}'`)) > 16);
-  check('冷恢复后 status=completed', (await getJson(`/threads/${sid}/status`)).body.state === 'completed');
+  check('冷恢复后 status=completed', (await getJson(`/threads/${sid}/status`, ALICE)).body.state === 'completed');
+  const subAfter = await readSse(`/threads/${sid}/subscribe`, { headers: ALICE });
+  check('重启后 subscribe 回放跨进程连续（两轮帧都在）', subAfter.frames.length === chat.frames.length + resumed.frames.length,
+    `replay=${subAfter.frames.length}`);
 } catch (err) {
   failures.push(`编排失败: ${err.message}`);
   console.error(err);

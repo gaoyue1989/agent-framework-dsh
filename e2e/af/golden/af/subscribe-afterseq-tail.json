@@ -14,7 +14,8 @@
     }
   ],
   "wire": {
-    "dataSep": ""
+    "dataSep": "",
+    "skeleton": ":connected\n\ndata:<json>\n\n"
   },
   "closed": true
 }
