@@ -1,0 +1,69 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-dr9",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:direct:image]",
+        "msg_id": "92d3c03a-5f5f-4ea8-9f11-2c3a3aaaf843",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "dr9-fixture-image-direct-return",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在调用 order 处理请求"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_dr9_chart_png",
+            "name": "mcp__order__render_chart_png",
+            "input": {
+              "order_id": "o-1"
+            },
+            "summary": "render_chart_png o-1",
+            "state": "success",
+            "output": "Tool call completed. The result has been presented to the user as the final output of this turn."
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_dr9_chart_png",
+            "name": "mcp__order__render_chart_png"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "4cf1223b-6a5a-49bb-9b4f-beec0a2419cf"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "generate_reason": "TOOL_RETURN_DIRECT",
+        "msg_id": "47ea61c2-50a9-4671-8297-74891cbaf1ed",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "image",
+            "media_type": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "4cf1223b-6a5a-49bb-9b4f-beec0a2419cf"
+      }
+    ]
+  }
+}

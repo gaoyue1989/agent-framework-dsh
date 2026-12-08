@@ -5,7 +5,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatInstant, formatUtcDateTime, toUtcSql, displayZone, resetDisplayZoneCache } from '@oaf/oaf-contract/time';
+import { formatInstant, formatUtcDateTime, toInstantString, localDate, toUtcSql, displayZone, resetDisplayZoneCache } from '@oaf/oaf-contract/time';
 
 test('缺省显示时区 Asia/Shanghai；env 可覆盖，非法值回落缺省', () => {
   const saved = process.env.AGENT_DISPLAY_TIMEZONE;
@@ -57,4 +57,12 @@ test('formatUtcDateTime：MySQL 的 UTC 字面量（DATETIME(3)）→ 显示时�
 test('toUtcSql：epoch 毫秒 → `YYYY-MM-DD HH:mm:ss.SSS`（UTC）', () => {
   assert.equal(toUtcSql(0), '1970-01-01 00:00:00.000');
   assert.equal(toUtcSql(Date.UTC(2026, 7, 8, 8, 8, 8, 5)), '2026-08-08 08:08:08.005');
+});
+
+test('toInstantString / localDate：Java `Instant.toString()` 与 `LocalDate.now()` 的同款输出（记忆落盘的时间戳与日期）', () => {
+  assert.equal(toInstantString(new Date(Date.UTC(2026, 11, 8, 5, 53, 51))), '2026-12-08T05:53:51Z', '整秒不带小数');
+  assert.equal(toInstantString(new Date(Date.UTC(2026, 11, 8, 5, 53, 51, 250))), '2026-12-08T05:53:51.250Z');
+  // 本地日期：与运行机器时区无关的构造方式（本地时间字段）
+  assert.equal(localDate(new Date(2026, 0, 5, 23, 59, 59)), '2026-01-05');
+  assert.equal(localDate(new Date(2026, 11, 31, 0, 0, 1)), '2026-12-31');
 });

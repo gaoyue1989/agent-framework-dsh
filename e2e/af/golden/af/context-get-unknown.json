@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "sessionId": "oaf-golden-unknown",
+    "totalChars": 0,
+    "maxTotalChars": 30000,
+    "entries": []
+  }
+}

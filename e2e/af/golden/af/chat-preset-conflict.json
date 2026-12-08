@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "data": {
+        "type": "error",
+        "error": "preset_turn_conflict: presetTurn cannot be combined with message or fileIds",
+        "session_id": "${run}-preset-conflict"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": "",
+    "skeleton": "data:<json>\n\n"
+  },
+  "closed": true
+}

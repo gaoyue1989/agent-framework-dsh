@@ -1,0 +1,66 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-dr6",
+    "pendingConfirm": {
+      "reply_id": "e2c1e9f675ea4be3a5b3b57187467507",
+      "tools": [
+        {
+          "tool_call_id": "call_51c66400e9074b7493f365ba",
+          "name": "mcp__order__submit_order",
+          "input": {
+            "order_id": "o-1"
+          },
+          "content": "{\"order_id\": \"o-1\"}",
+          "reply_id": "e2c1e9f675ea4be3a5b3b57187467507"
+        }
+      ],
+      "source": "agent_state"
+    },
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:direct:submit]",
+        "msg_id": "6cc1cf32-d773-4733-82e4-0b00bda0f6dd",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "6c6adacd-b9a1-43a0-a9bf-bc4074382d70_2y39k6g55vd3s4pp8g_d33c56e23fa14224b9bb2a2840b33037",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在调用 order 处理请求"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_51c66400e9074b7493f365ba",
+            "name": "mcp__order__submit_order",
+            "input": {
+              "order_id": "o-1"
+            },
+            "summary": "submit_order o-1",
+            "state": "asking"
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_51c66400e9074b7493f365ba",
+            "name": "mcp__order__submit_order"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "953c454c-8bfa-4fa3-97ac-5e49b85965bc"
+      }
+    ]
+  }
+}

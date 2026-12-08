@@ -4,12 +4,12 @@
     "content-type": "application/json"
   },
   "body": {
-    "session_id": "${run}",
-    "pending_confirm": "",
     "latest_event_seq": 11,
-    "reply_id": "9e697d6b-ff2c-4c4e-b542-1d94aeaff0a7",
-    "stopping": false,
+    "pending_confirm": "",
+    "session_id": "${run}",
+    "error": "",
     "state": "completed",
-    "error": ""
+    "stopping": false,
+    "reply_id": "8d6de123-35a7-4d5f-829e-d1332c1e4327"
   }
 }

@@ -1,0 +1,67 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-deny",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:tool:mcp_echo](oaf-golden-deny)",
+        "msg_id": "fd1805d7-bd84-45eb-814d-aaec6054d183",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "8ef7f95d-6102-428d-af72-44497006f05d_0b12c5a588d946419271c275176b0783",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在调用 bench 处理请求"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_da45c0ceb7c94c2e945faef3",
+            "name": "mcp__bench__bench_echo",
+            "input": {
+              "text": "mcp连通性检查"
+            },
+            "summary": "bench_echo mcp连通性检查",
+            "state": "denied",
+            "output": "Error: tool 'mcp__bench__bench_echo' is not in this turn's allowed tools list; the call was not executed."
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_da45c0ceb7c94c2e945faef3",
+            "name": "mcp__bench__bench_echo"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "0079179d-be60-4333-b595-a7aa020e8a49"
+      },
+      {
+        "role": "assistant",
+        "content": "MCP 连通性检查完成，工具返回 `BENCH-MCP-OK:mcp连通性检查`，说明 bench_echo 工具调用成功，MCP 通道正常连通。",
+        "msg_id": "d733f07b-02a0-4539-a789-8c8b576e6eb5_c34afb2ad5634dfeba04854fbf240cb2",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "MCP 连通性检查完成，工具返回 `BENCH-MCP-OK:mcp连通性检查`，说明 bench_echo 工具调用成功，MCP 通道正常连通。"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    ]
+  }
+}

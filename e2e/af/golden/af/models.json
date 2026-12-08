@@ -4,6 +4,7 @@
     "content-type": "application/json"
   },
   "body": {
+    "fallback_source": "none",
     "models": [
       {
         "id": "system",
@@ -16,8 +17,7 @@
         "is_fallback": false
       }
     ],
-    "fallback_source": "none",
-    "fallback_model": "",
-    "default_model": "system"
+    "default_model": "system",
+    "fallback_model": ""
   }
 }

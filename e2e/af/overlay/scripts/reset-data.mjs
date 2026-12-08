@@ -12,6 +12,7 @@
  */
 import net from 'node:net';
 import { createRequire } from 'node:module';
+import { rmSync } from 'node:fs';
 
 const [jdbcUrl, user, pass, redisUrl] = process.argv.slice(2);
 const m = /jdbc:mysql:\/\/([^:/]+):(\d+)\/([^?]+)(\?.*)?/.exec(jdbcUrl ?? '');
@@ -47,6 +48,17 @@ if (mysql) {
     console.log('[reset] MySQL 清理失败（库可能尚不存在，实例首启时创建）：', e.message);
   } finally {
     if (conn) await conn.end().catch(() => {});
+  }
+}
+
+// 会话工作区与本地文件资产：AF 的工作区在配置目录下（env-up 重建配置目录即清空）；dsh 的落在本机临时目录，
+// 需一并清掉，否则上一轮写入的文件会残留（write_file 的「已存在」分支、list_files 结果都会被污染）
+for (const dir of [process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files', process.env.AGENT_WORKSPACE_DIR ?? '/tmp/oaf-dsh-workspaces']) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    console.log(`[reset] 目录清理: ${dir}`);
+  } catch (e) {
+    console.log(`[reset] 目录清理跳过 ${dir}:`, e.message);
   }
 }
 

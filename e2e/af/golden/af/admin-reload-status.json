@@ -7,12 +7,7 @@
     "scope": "status",
     "registeredServers": [
       {
-        "server": "bench",
-        "connected": true,
-        "tool_count": 3
-      },
-      {
-        "server": "denied",
+        "server": "approval",
         "connected": true,
         "tool_count": 5
       },
@@ -22,9 +17,14 @@
         "tool_count": 8
       },
       {
-        "server": "approval",
+        "server": "denied",
         "connected": true,
         "tool_count": 5
+      },
+      {
+        "server": "bench",
+        "connected": true,
+        "tool_count": 3
       },
       {
         "server": "cards",

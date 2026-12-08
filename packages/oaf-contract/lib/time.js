@@ -67,6 +67,16 @@ export function formatUtcDateTime(value, zone = displayZone()) {
   return formatInstant(Date.UTC(Number(y), Number(mo) - 1, Number(da), Number(h), Number(mi), Number(s ?? 0), ms), zone);
 }
 
+/** Date → Java `Instant.toString()` 同款：UTC 的 ISO-8601，毫秒精度，整秒不带小数（记忆落盘的时间戳）。 */
+export function toInstantString(date = new Date()) {
+  return date.toISOString().replace(/\.000Z$/, 'Z');
+}
+
+/** Date → 本地日期 `YYYY-MM-DD`（Java `LocalDate.now()` + ISO_LOCAL_DATE；记忆的当天流水文件名）。 */
+export function localDate(date = new Date()) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /** epoch 毫秒 → MySQL UTC 字面量 `YYYY-MM-DD HH:mm:ss.SSS`（TimeDisplay.SQL_UTC_FMT）。 */
 export function toUtcSql(ms) {
   const d = new Date(Number(ms));

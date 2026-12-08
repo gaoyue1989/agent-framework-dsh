@@ -12,8 +12,8 @@
       "organization": "agentmanager"
     },
     "capabilities": {
-      "stateTransitionHistory": true,
       "pushNotifications": false,
+      "stateTransitionHistory": true,
       "streaming": true
     },
     "defaultInputModes": [
@@ -27,33 +27,33 @@
     ],
     "skills": [
       {
+        "description": "E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）",
         "inputModes": [
           "text"
         ],
-        "description": "E2E 动态技能目录发现标记（/skills 应显示 dynamic:true）",
-        "name": "demo-skill",
+        "id": "demo-skill",
         "outputModes": [
           "text",
           "text/plain"
         ],
-        "id": "demo-skill"
+        "name": "demo-skill"
       }
     ],
     "extensions": [
       {
         "uri": "https://a2ui.org/a2a-extension/a2ui/v0.8",
         "params": {
-          "acceptsInlineCatalogs": true,
           "supportedCatalogIds": [
             "https://a2ui.org/specification/v0_8/standard_catalog_definition.json"
-          ]
+          ],
+          "acceptsInlineCatalogs": true
         }
       }
     ],
     "agent_protocol": {
-      "streaming": false,
-      "enabled": false,
       "task_store": "",
+      "enabled": false,
+      "streaming": false,
       "hitl": false
     },
     "securitySchemes": {

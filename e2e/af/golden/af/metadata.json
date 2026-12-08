@@ -11,55 +11,55 @@
     "skills": [],
     "mcp": [
       {
-        "url": "http://127.0.0.1:18082/mcp",
-        "connection_type": "streamableHttp",
         "server": "bench",
-        "vendor": "bench",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:18082/mcp",
+        "tool_count": 3,
         "has_ui": false,
-        "tool_count": 3
+        "vendor": "bench"
       },
       {
-        "url": "http://127.0.0.1:8813",
-        "connection_type": "streamableHttp",
         "server": "approval",
-        "vendor": "approval",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8813",
+        "tool_count": 5,
         "has_ui": true,
-        "tool_count": 5
+        "vendor": "approval"
       },
       {
-        "url": "http://127.0.0.1:8813",
-        "connection_type": "streamableHttp",
         "server": "denied",
-        "vendor": "denied",
-        "has_ui": false,
-        "tool_count": 1
-      },
-      {
+        "connection_type": "streamableHttp",
         "url": "http://127.0.0.1:8813",
-        "connection_type": "streamableHttp",
-        "server": "cards",
-        "vendor": "cards",
-        "has_ui": true,
-        "tool_count": 1
+        "tool_count": 1,
+        "has_ui": false,
+        "vendor": "denied"
       },
       {
-        "url": "http://127.0.0.1:8814",
+        "server": "cards",
         "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8813",
+        "tool_count": 1,
+        "has_ui": true,
+        "vendor": "cards"
+      },
+      {
         "server": "order",
-        "vendor": "order",
+        "connection_type": "streamableHttp",
+        "url": "http://127.0.0.1:8814",
+        "tool_count": 8,
         "has_ui": false,
-        "tool_count": 8
+        "vendor": "order"
       }
     ],
     "protocols": {
       "oaf": "v0.8.0",
-      "a2a": "1.0.0",
-      "a2ui": "v0.8"
+      "a2ui": "v0.8",
+      "a2a": "1.0.0"
     },
     "agent_protocol": {
-      "streaming": false,
-      "enabled": false,
       "task_store": "",
+      "enabled": false,
+      "streaming": false,
       "hitl": false
     },
     "a2a_job": {

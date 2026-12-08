@@ -199,6 +199,15 @@ export class MySqlSessionPersistence extends SessionPersistence {
     if (this.owners.get(id) === handle) this.owners.delete(id);
   }
 
+  /**
+   * 读视图前的写入屏障：等本副本上该会话的在途后台写入（session/event → append 是即发即忘的）逐批
+   * 提交完。会话日志的读侧（history / 详情）在读之前调用，流刚收尾就能读到完整消息。
+   */
+  async settle(id) {
+    const handle = this.owners.get(id);
+    if (handle) await handle.flush().catch(() => {});
+  }
+
   async readHeaderRow(id) {
     const [rows] = await this.pool.query(
       'SELECT session_id, format_version, meta, inherited_event_count FROM dsh_session_header WHERE session_id = ?',

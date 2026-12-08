@@ -1,0 +1,704 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "seq": 1,
+      "data": {
+        "type": "AGENT_START",
+        "id": "ac36ba91ebbc48f089a2ff7c7b3684da",
+        "session_id": "${run}-dr7",
+        "created_at": 1796729714492,
+        "replyId": "97bdbe4beadc416e931bb6ef2366bf24",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 2,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "1d146bdb05cb4c7187d59bd161008e5f",
+        "session_id": "${run}-dr7",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 3,
+      "data": {
+        "type": "THINKING_BLOCK_START",
+        "id": "d974ec42072143538c16a245d72583a3",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 4,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "198cf11bfd114401af11b654ac0f7a21",
+        "session_id": "${run}-dr7",
+        "delta": "The user wants",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 5,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "21b87ecc6e514a2aa3b97cfffe08c67d",
+        "session_id": "${run}-dr7",
+        "delta": " both calls in the",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 6,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "e86bd3b2d629428b92d3a340f62b0d88",
+        "session_id": "${run}-dr7",
+        "delta": " same step",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 7,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "f1914697cb2844f4abd69dd971f59675",
+        "session_id": "${run}-dr7",
+        "delta": ",",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 8,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "7341104f7c4248089c0041877ed496cd",
+        "session_id": "${run}-dr7",
+        "delta": " in parallel.",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 9,
+      "data": {
+        "type": "THINKING_BLOCK_END",
+        "id": "80ed52823f1741ba96d6891527c53b92",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 10,
+      "data": {
+        "type": "TOOL_CALL_START",
+        "id": "8a4c23de1dc74c8f816b32efd304b928",
+        "session_id": "${run}-dr7",
+        "toolName": "mcp__order__notify_warehouse",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 11,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "753c7a5388444998aeb7c845adf313fc",
+        "session_id": "${run}-dr7",
+        "delta": "{\"order_id\": ",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 12,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "8f790e750d004f2590eb2d06b3a19370",
+        "session_id": "${run}-dr7",
+        "delta": "\"",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 13,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "31c384286fa547ccb92a162483f2c5ed",
+        "session_id": "${run}-dr7",
+        "delta": "o-1",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 14,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "3f1e9e75979a4928bd0b0ea5fd046891",
+        "session_id": "${run}-dr7",
+        "delta": "\"",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 15,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "6ebc5b3f70b54cb691696d32bc7e4564",
+        "session_id": "${run}-dr7",
+        "delta": "}",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 16,
+      "data": {
+        "type": "TOOL_CALL_END",
+        "id": "0e5e3fbee3e742daaf36d17800afac78",
+        "session_id": "${run}-dr7",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "mcp__order__notify_warehouse",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 17,
+      "data": {
+        "type": "tool_call_summary",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolName": "mcp__order__notify_warehouse",
+        "summary": "notify_warehouse o-1",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "session_id": "${run}-dr7",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 18,
+      "data": {
+        "type": "TOOL_CALL_START",
+        "id": "3b89c5fa687d4bc49c47180e1297ce28",
+        "session_id": "${run}-dr7",
+        "toolName": "mcp__order__render_confirm_card",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "directReturn": true,
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 19,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "fd8a7d2317f04b72896bbdc97a5f5659",
+        "session_id": "${run}-dr7",
+        "delta": "{\"order_id\": ",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 20,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "186e81909481480cad31217a58a8e6c5",
+        "session_id": "${run}-dr7",
+        "delta": "\"",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 21,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "9286cee456f74bf4b53382c085acd3fe",
+        "session_id": "${run}-dr7",
+        "delta": "o-1",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 22,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "b445f713df9a4591bfd514f1139dab05",
+        "session_id": "${run}-dr7",
+        "delta": "\"",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 23,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "7c70fc6867a744c78ca5a5610a7fc094",
+        "session_id": "${run}-dr7",
+        "delta": "}",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "__fragment__",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10"
+      }
+    },
+    {
+      "seq": 24,
+      "data": {
+        "type": "TOOL_CALL_END",
+        "id": "63ba8a3dd77e41818df6fc7df2a69e4e",
+        "session_id": "${run}-dr7",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 25,
+      "data": {
+        "type": "tool_call_summary",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolName": "mcp__order__render_confirm_card",
+        "summary": "render_confirm_card o-1",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "session_id": "${run}-dr7",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 26,
+      "data": {
+        "type": "stage_progress",
+        "stageIndex": 1,
+        "text": "正在调用 order 处理请求",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 27,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "2e66e956ba314d5b8b2c64e7bcba3f4b",
+        "session_id": "${run}-dr7",
+        "inputTokens": 7656,
+        "outputTokens": 68,
+        "cachedTokens": 5376,
+        "totalTokens": 7724,
+        "replyId": "fd8735204c0a45dd81eff9cc41357f10",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 28,
+      "data": {
+        "type": "TOOL_RESULT_START",
+        "id": "7c19d355794140be97ad44c1592ca326",
+        "session_id": "${run}-dr7",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "mcp__order__notify_warehouse",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 29,
+      "data": {
+        "type": "TOOL_RESULT_START",
+        "id": "3452fe6daf4a4ceabd6694d0bdacf692",
+        "session_id": "${run}-dr7",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 30,
+      "data": {
+        "type": "TOOL_RESULT_TEXT_DELTA",
+        "id": "046c84dc52f3436faf28b580db3215e0",
+        "session_id": "${run}-dr7",
+        "delta": "已通知仓库核对订单 o-1 的库存。",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "mcp__order__notify_warehouse",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d"
+      }
+    },
+    {
+      "seq": 31,
+      "data": {
+        "type": "TOOL_RESULT_END",
+        "id": "e2cd20d8ae26491cb12458ef83c47944",
+        "session_id": "${run}-dr7",
+        "state": "SUCCESS",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolCallName": "mcp__order__notify_warehouse",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 32,
+      "data": {
+        "type": "tool_result_preview",
+        "toolCallId": "call_785d727c3c4d43ce992c499f",
+        "toolName": "mcp__order__notify_warehouse",
+        "preview": "已通知仓库核对订单 o-1 的库存。",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "session_id": "${run}-dr7",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 33,
+      "data": {
+        "type": "TOOL_RESULT_TEXT_DELTA",
+        "id": "d5d4019a967c40ddbfc1d82711d4925a",
+        "session_id": "${run}-dr7",
+        "delta": "{\n  \"type\": \"confirm_card\",\n  \"title\": \"确认订单\",\n  \"order_id\": \"o-1\",\n  \"items\": [\n    {\n      \"name\": \"机械键盘\",\n      \"qty\": 1,\n      \"price\": 299.0\n    },\n    {\n      \"name\": \"USB-C 数据线\",\n      \"qty\": 2,\n      \"price\": 39.0\n    },\n    {\n      \"name\": \"显示器支架\",\n      \"qty\": 1,\n      \"price\": 71.0\n    }\n  ],\n  \"total\": 448.0,\n  \"note\": \"第一行\\n第二行  含双空格\\t结尾是制表符\",\n  \"sentinel\": \"DR-SENTINEL-7f3a9c\"\n}",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d"
+      }
+    },
+    {
+      "seq": 34,
+      "data": {
+        "type": "TOOL_RESULT_END",
+        "id": "7c7d1f9ecd6145e7a713bb0298aedc5d",
+        "session_id": "${run}-dr7",
+        "state": "SUCCESS",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "cd1428d02ba7457c967ef2e76c6c6e7d",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 35,
+      "data": {
+        "type": "tool_result_preview",
+        "toolCallId": "call_607986dcc8954c1f925dfd8c",
+        "toolName": "mcp__order__render_confirm_card",
+        "preview": "{",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "session_id": "${run}-dr7",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 36,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "50aa0af5f6fc43d4a2de7400fafcd08e",
+        "session_id": "${run}-dr7",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 37,
+      "data": {
+        "type": "THINKING_BLOCK_START",
+        "id": "62422c6917df4ffa8b50c538928c2dc0",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 38,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "573fdf45cfb646d9b4091f872fee465b",
+        "session_id": "${run}-dr7",
+        "delta": "Both succeeded",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 39,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "d608d8bf595a45a393f273bf5d450b1d",
+        "session_id": "${run}-dr7",
+        "delta": ". Report in",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 40,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "b721366d6bc64aa4a188f10603f89ed3",
+        "session_id": "${run}-dr7",
+        "delta": " one sentence.",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 41,
+      "data": {
+        "type": "THINKING_BLOCK_END",
+        "id": "eef27a2658e740a9bbede0779718c41b",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 42,
+      "data": {
+        "type": "TEXT_BLOCK_START",
+        "id": "c023fc84524e4e77bb24ae774d5e9ca0",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 43,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "52147537afbf4406a1be018dc836f5b3",
+        "session_id": "${run}-dr7",
+        "delta": "已在",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 44,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "76b2710a08534f83bde5a8ad92460809",
+        "session_id": "${run}-dr7",
+        "delta": "同一步并行调用两个工具",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 45,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "68cc40ceffec4115ab27e35867983b78",
+        "session_id": "${run}-dr7",
+        "delta": "，",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 46,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "682b439d0ee747bba73021dd8fdb144a",
+        "session_id": "${run}-dr7",
+        "delta": "均已",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 47,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "47a139ca63364aa7b229b31b7996d528",
+        "session_id": "${run}-dr7",
+        "delta": "成功：仓库",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 48,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "2165090ca4554312a4f6c3cd65920ca3",
+        "session_id": "${run}-dr7",
+        "delta": "已收到",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 49,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "d745bb4cbbe7466f859f0d28cd2b52f5",
+        "session_id": "${run}-dr7",
+        "delta": " o-1 的库存核对通知",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 50,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "1beabff91ce64cb6886224f33c87b82a",
+        "session_id": "${run}-dr7",
+        "delta": "，确认卡片也",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 51,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "93548077a75a4da9b8ea777f92c77d3c",
+        "session_id": "${run}-dr7",
+        "delta": "已展示（共",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 52,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "db7def7410c44c87a4c87fd26b911115",
+        "session_id": "${run}-dr7",
+        "delta": " 3 件商品，",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 53,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "c4a001e9a0a44d1ba606ce4cb4d79344",
+        "session_id": "${run}-dr7",
+        "delta": "合计",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 54,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "d72b30d69165406399e91fa3bcbcd57e",
+        "session_id": "${run}-dr7",
+        "delta": " 448.",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 55,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "7a4a9fc678d94360ae10814c4d67f54e",
+        "session_id": "${run}-dr7",
+        "delta": "0）。",
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 56,
+      "data": {
+        "type": "TEXT_BLOCK_END",
+        "id": "1354eae57a4347438862f8d2360a2894",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 57,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "b9f1599d260b41f890d1ba87f355a578",
+        "session_id": "${run}-dr7",
+        "inputTokens": 7925,
+        "outputTokens": 57,
+        "cachedTokens": 7552,
+        "totalTokens": 7982,
+        "replyId": "c7ee10cab93249f79a14114c9c0f47ed",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 58,
+      "data": {
+        "type": "AGENT_RESULT",
+        "id": "e71be93cba12465da34b8dc126c2bae2",
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 59,
+      "data": {
+        "type": "turn_progress_summary",
+        "summary": "已调用 order 处理请求",
+        "stageCount": 1,
+        "session_id": "${run}-dr7",
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    },
+    {
+      "seq": 60,
+      "data": {
+        "type": "AGENT_END",
+        "id": "5e117fef340e4bb7a2f51dc3fe224bdc",
+        "session_id": "${run}-dr7",
+        "usage": {
+          "input_tokens": 15581,
+          "cached_tokens": 12928,
+          "output_tokens": 125,
+          "total_tokens": 15706,
+          "model_calls": 2
+        },
+        "elapsed_ms": 346,
+        "replyId": "4f7a1962-0fe6-4678-8299-40ff6a388dac",
+        "turnId": "4f7a1962-0fe6-4678-8299-40ff6a388dac"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": "",
+    "skeleton": "id:1\ndata:<json>\n\nid:2\ndata:<json>\n\nid:3\ndata:<json>\n\nid:4\ndata:<json>\n\nid:5\ndata:<json>\n\nid:6"
+  },
+  "closed": true
+}

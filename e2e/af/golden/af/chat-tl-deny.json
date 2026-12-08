@@ -1,0 +1,487 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "seq": 1,
+      "data": {
+        "type": "AGENT_START",
+        "id": "e27b8a51544f48139284ab079cab1d0a",
+        "session_id": "${run}-deny",
+        "created_at": 1796729712328,
+        "replyId": "949af2300f234540bf20bffe7192ce4a",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 2,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "5973a2942b0a4e3dbb8c8ee0a000278c",
+        "session_id": "${run}-deny",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 3,
+      "data": {
+        "type": "TOOL_CALL_START",
+        "id": "52556bfa28b042fca31981bde5acfb74",
+        "session_id": "${run}-deny",
+        "toolName": "mcp__bench__bench_echo",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 4,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "c3913fbe02084d3dbdabb75026568bbb",
+        "session_id": "${run}-deny",
+        "delta": "{\"text\": ",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 5,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "97b3c8419b73497c8340ab52c0bcb896",
+        "session_id": "${run}-deny",
+        "delta": "\"",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 6,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "943fccdac01742599ed79a4968376c8e",
+        "session_id": "${run}-deny",
+        "delta": "mcp",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 7,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "e0f1a91cbae64b3faadc16b533626b14",
+        "session_id": "${run}-deny",
+        "delta": "连通性",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 8,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "48c4f13e083942bfb872d9aeafec2563",
+        "session_id": "${run}-deny",
+        "delta": "检查",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 9,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "9b2f9b729c7e4575af5a0d0cc68befd2",
+        "session_id": "${run}-deny",
+        "delta": "\"",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 10,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "f666849b809f424ab8f7e087db9a9ecc",
+        "session_id": "${run}-deny",
+        "delta": "}",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "__fragment__",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5"
+      }
+    },
+    {
+      "seq": 11,
+      "data": {
+        "type": "TOOL_CALL_END",
+        "id": "b738318c30354ae2b0e97b2a9d3a11c4",
+        "session_id": "${run}-deny",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "mcp__bench__bench_echo",
+        "replyId": "df40bf5b1989409d9695c667b0a321f5",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 12,
+      "data": {
+        "type": "tool_call_summary",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolName": "mcp__bench__bench_echo",
+        "summary": "bench_echo mcp连通性检查",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "session_id": "${run}-deny",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 13,
+      "data": {
+        "type": "stage_progress",
+        "stageIndex": 1,
+        "text": "正在调用 bench 处理请求",
+        "session_id": "${run}-deny",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 14,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "c61b8d6dd2c8402c97bd6ac602feeef7",
+        "session_id": "${run}-deny",
+        "inputTokens": 9806,
+        "outputTokens": 25,
+        "cachedTokens": 512,
+        "totalTokens": 9831,
+        "replyId": "df40bf5b1989409d9695c667b0a321f5",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 15,
+      "data": {
+        "type": "TOOL_RESULT_START",
+        "id": "b1fd26b899de43b992fac68a2d4b0f90",
+        "session_id": "${run}-deny",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "mcp__bench__bench_echo",
+        "replyId": "884f29338a954d6b9fdec002c6d64479",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 16,
+      "data": {
+        "type": "TOOL_RESULT_TEXT_DELTA",
+        "id": "33de233e378548fba74dcc00bf2ca08c",
+        "session_id": "${run}-deny",
+        "delta": "Error: tool 'mcp__bench__bench_echo' is not in this turn's allowed tools list; the call was not executed.",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "mcp__bench__bench_echo",
+        "replyId": "884f29338a954d6b9fdec002c6d64479"
+      }
+    },
+    {
+      "seq": 17,
+      "data": {
+        "type": "TOOL_RESULT_END",
+        "id": "467a4a8582604b6a8eeffa5d9134b5b7",
+        "session_id": "${run}-deny",
+        "state": "DENIED",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolCallName": "mcp__bench__bench_echo",
+        "replyId": "884f29338a954d6b9fdec002c6d64479",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 18,
+      "data": {
+        "type": "tool_result_preview",
+        "toolCallId": "call_da45c0ceb7c94c2e945faef3",
+        "toolName": "mcp__bench__bench_echo",
+        "preview": "❌ 已被拒绝",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "session_id": "${run}-deny",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 19,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "ef00e1adc3f2419283252141a709c50b",
+        "session_id": "${run}-deny",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 20,
+      "data": {
+        "type": "TEXT_BLOCK_START",
+        "id": "b39cda047e0f4402884f9c009315e02a",
+        "session_id": "${run}-deny",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 21,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "d62f84043bde40fc9e49f347f6d39df6",
+        "session_id": "${run}-deny",
+        "delta": "M",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 22,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "1f9c3d8458c148b680508793461d221a",
+        "session_id": "${run}-deny",
+        "delta": "CP 连",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 23,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "794c79bd47864b36961fcdeb765e14cc",
+        "session_id": "${run}-deny",
+        "delta": "通性检查",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 24,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "f96efc8b73f64c0cb4fa2606a22e5425",
+        "session_id": "${run}-deny",
+        "delta": "完成，",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 25,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "41ae4ad2e7ba4bbb9fc637b0f0f7e3a3",
+        "session_id": "${run}-deny",
+        "delta": "工具返回 `",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 26,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "31ddfb82682e4132a442461ae18ea814",
+        "session_id": "${run}-deny",
+        "delta": "BENCH-M",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 27,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "aad7ee350cd24c06946cafd5ba431493",
+        "session_id": "${run}-deny",
+        "delta": "CP-OK",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 28,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "0cacb6050b9c467db1f9e3da0c9dff6c",
+        "session_id": "${run}-deny",
+        "delta": ":mcp连",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 29,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "dac667636839456888c905fa4ad55604",
+        "session_id": "${run}-deny",
+        "delta": "通性检查",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 30,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "00d3f9b9d35043a2be55b004e5676d4a",
+        "session_id": "${run}-deny",
+        "delta": "`，说明",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 31,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "ec1559e515574b4bb89f689d6465e9ba",
+        "session_id": "${run}-deny",
+        "delta": " bench",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 32,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "a603f214b167402dbfc6293bfe882e0d",
+        "session_id": "${run}-deny",
+        "delta": "_echo 工",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 33,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "323e156ac5a84fa1b8224d5608351459",
+        "session_id": "${run}-deny",
+        "delta": "具调用",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 34,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "926ae697205a4db59eaabdef00755604",
+        "session_id": "${run}-deny",
+        "delta": "成功，M",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 35,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "a96c5d3432404405a379cc46957c28f5",
+        "session_id": "${run}-deny",
+        "delta": "CP ",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 36,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "493dc029e2fe4a319cd62303db0f2c2a",
+        "session_id": "${run}-deny",
+        "delta": "通道正常连通。",
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 37,
+      "data": {
+        "type": "TEXT_BLOCK_END",
+        "id": "fdf1c9782cff4ca58f59f0a0289199d8",
+        "session_id": "${run}-deny",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 38,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "0cf7ca9e0be641fe895b260cd8b9e2ca",
+        "session_id": "${run}-deny",
+        "inputTokens": 9857,
+        "outputTokens": 45,
+        "cachedTokens": 9792,
+        "totalTokens": 9902,
+        "replyId": "e3a2c8398fe94c86ba7114ccfdc710f9",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 39,
+      "data": {
+        "type": "AGENT_RESULT",
+        "id": "60daccb081f64540bf83690bddb40de4",
+        "session_id": "${run}-deny",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 40,
+      "data": {
+        "type": "turn_progress_summary",
+        "summary": "已调用 bench 处理请求",
+        "stageCount": 1,
+        "session_id": "${run}-deny",
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    },
+    {
+      "seq": 41,
+      "data": {
+        "type": "AGENT_END",
+        "id": "cd6f5b54f0864f9f91e98c2ba3e7f298",
+        "session_id": "${run}-deny",
+        "usage": {
+          "input_tokens": 19663,
+          "cached_tokens": 10304,
+          "output_tokens": 70,
+          "total_tokens": 19733,
+          "model_calls": 2
+        },
+        "elapsed_ms": 311,
+        "replyId": "0079179d-be60-4333-b595-a7aa020e8a49",
+        "turnId": "0079179d-be60-4333-b595-a7aa020e8a49"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": "",
+    "skeleton": "id:1\ndata:<json>\n\nid:2\ndata:<json>\n\nid:3\ndata:<json>\n\nid:4\ndata:<json>\n\nid:5\ndata:<json>\n\nid:6"
+  },
+  "closed": true
+}

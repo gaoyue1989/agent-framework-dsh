@@ -1,0 +1,140 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "seq": 1,
+      "data": {
+        "type": "AGENT_START",
+        "id": "c9976e5f54e34809a56e728737f25d91",
+        "session_id": "${run}-skl",
+        "created_at": 1796729712688,
+        "replyId": "ef90aeacd4d945749e29460d09fd7c9b",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 2,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "e6f0615c32da4d5cbfcf5ae22df03d9b",
+        "session_id": "${run}-skl",
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 3,
+      "data": {
+        "type": "TEXT_BLOCK_START",
+        "id": "0c846538f7b64b5bb499995c11058f79",
+        "session_id": "${run}-skl",
+        "replyId": "954d0e6a-00c7-4cb8-be3d-f23745361d45",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 4,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "41425500920643deb7a76d7c2142278c",
+        "session_id": "${run}-skl",
+        "delta": "端",
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 5,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "3a87216246ae4495ba6a3d77b1aab3e9",
+        "session_id": "${run}-skl",
+        "delta": "到端链",
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 6,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "741bfea090b34b53b8b277a5730a42d5",
+        "session_id": "${run}-skl",
+        "delta": "路畅通，",
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 7,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "ec13907143e649b58f5997b7c18d32c2",
+        "session_id": "${run}-skl",
+        "delta": "测试正常。",
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "blockId": "text"
+      }
+    },
+    {
+      "seq": 8,
+      "data": {
+        "type": "TEXT_BLOCK_END",
+        "id": "765099a714d243278f3de1f4c9d66e29",
+        "session_id": "${run}-skl",
+        "replyId": "954d0e6a-00c7-4cb8-be3d-f23745361d45",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 9,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "5c1ad7f170c04493b823b689b526237a",
+        "session_id": "${run}-skl",
+        "inputTokens": 9124,
+        "outputTokens": 11,
+        "cachedTokens": 512,
+        "totalTokens": 9135,
+        "replyId": "f5ee4ee1fd2141de83989310d03cf2c7",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 10,
+      "data": {
+        "type": "AGENT_RESULT",
+        "id": "1c589561f2a74fdda7aac7b8bfb620c0",
+        "session_id": "${run}-skl",
+        "replyId": "954d0e6a-00c7-4cb8-be3d-f23745361d45",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    },
+    {
+      "seq": 11,
+      "data": {
+        "type": "AGENT_END",
+        "id": "b89019ecc20148e7b333b9480c5f9138",
+        "session_id": "${run}-skl",
+        "usage": {
+          "input_tokens": 9124,
+          "cached_tokens": 512,
+          "output_tokens": 11,
+          "total_tokens": 9135,
+          "model_calls": 1
+        },
+        "elapsed_ms": 144,
+        "replyId": "954d0e6a-00c7-4cb8-be3d-f23745361d45",
+        "turnId": "954d0e6a-00c7-4cb8-be3d-f23745361d45"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": "",
+    "skeleton": "id:1\ndata:<json>\n\nid:2\ndata:<json>\n\nid:3\ndata:<json>\n\nid:4\ndata:<json>\n\nid:5\ndata:<json>\n\nid:6"
+  },
+  "closed": true
+}

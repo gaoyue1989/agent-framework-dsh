@@ -17,6 +17,8 @@ import * as McpClient from '@deepseek-ai/dsh-mcp-client';
 /** Cordis 插件名（Loader 诊断用）。 */
 export const name = 'oaf-loader';
 
+export { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
+
 /** 解析 AGENTS.md：`---` frontmatter + body 提示词。无 frontmatter 时整体视为提示词。 */
 export function parseAgentsMarkdown(raw) {
   const text = String(raw ?? '');
@@ -25,11 +27,12 @@ export function parseAgentsMarkdown(raw) {
   return { frontmatter: yaml.load(m[1]) ?? {}, body: m[2].trim() };
 }
 
-/** 解析 SKILL.md frontmatter（宽松：仅取 name/description/version）。 */
+/** 解析 SKILL.md frontmatter（宽松：取 name/displayName/description/version；displayName 为 AF 的中文显示名键，缺省空串）。 */
 export function parseSkillMarkdown(raw, fallbackName) {
   const { frontmatter } = parseAgentsMarkdown(raw);
   return {
     name: String(frontmatter.name ?? fallbackName),
+    displayName: String(frontmatter.displayName ?? ''),
     description: String(frontmatter.description ?? ''),
     version: String(frontmatter.version ?? ''),
   };
@@ -69,9 +72,31 @@ export function parsePermissionTools(frontmatter, oafMcpConfigs = []) {
   return { allow, ask };
 }
 
+/**
+ * ActiveMCP.json 子集声明（AF McpToolRegistrar.loadActiveMcpConfig）：selectedTools → 工具名→enabled
+ * （缺 enabled 视为 true）。无文件或解析失败回 null = 不限制。
+ * @param {string} serverDir mcp-configs/<server>/
+ * @returns {Map<string, boolean>|null}
+ */
+export function loadActiveMcp(serverDir) {
+  const file = join(serverDir, 'ActiveMCP.json');
+  if (!existsSync(file)) return null;
+  try {
+    const node = JSON.parse(readFileSync(file, 'utf8'));
+    const result = new Map();
+    for (const tool of Array.isArray(node?.selectedTools) ? node.selectedTools : []) {
+      result.set(String(tool?.name ?? ''), tool?.enabled === undefined ? true : tool.enabled === true);
+    }
+    return result;
+  } catch (err) {
+    console.warn(`oaf-loader: ActiveMCP.json 解析失败（不限制）: ${file}: ${err?.message ?? err}`);
+    return null;
+  }
+}
+
 /** 每个 MCP server 的展示元数据（/mcp、/tools、ui 元数据来源）。
  *  ui.app_only 三形态：true（整 server）/ {tool: uiRef}（逐工具）/ 缺省。 */
-export function summarizeMcpServer(oafConfig) {
+export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
   const uiTools = oafConfig?.ui?.tools ?? {};
   const uiMap = {};
   for (const [tool, ref] of Object.entries(uiTools)) {
@@ -100,6 +125,10 @@ export function summarizeMcpServer(oafConfig) {
     uiMap,
     appOnlyAll,
     appOnlySet,
+    /** 工具名 → enabled（ActiveMCP.json；null = 不限制） */
+    activeMcp,
+    /** 结果直返的工具（config.yaml direct_return.tools）：输出直接呈现给用户，本轮不再调模型 */
+    directReturn: new Set((Array.isArray(oafConfig?.direct_return?.tools) ? oafConfig.direct_return.tools : []).map(String)),
     userHeaders,
   };
 }
@@ -171,7 +200,7 @@ export function scanSkills(dir) {
     if (!entry.isDirectory()) continue;
     const skillPath = join(skillsDir, entry.name, 'SKILL.md');
     if (!existsSync(skillPath)) {
-      out.push({ name: entry.name, description: '', version: '', source: 'local-dynamic', dynamic: true, declaredButMissing: false });
+      out.push({ name: entry.name, displayName: '', description: '', version: '', source: 'local-dynamic', dynamic: true, declaredButMissing: false });
       continue;
     }
     const meta = parseSkillMarkdown(readFileSync(skillPath, 'utf8'), entry.name);
@@ -241,7 +270,7 @@ class OafLoaderService extends Service {
         const clientConfig = toMcpClientConfig(entry.name, oafConfig, {
           failOnStartupError: this.config.mcpRequired,
         });
-        this.mcpMeta.set(clientConfig.serverName, summarizeMcpServer(oafConfig));
+        this.mcpMeta.set(clientConfig.serverName, summarizeMcpServer(oafConfig, { activeMcp: loadActiveMcp(join(mcpDir, entry.name)) }));
         // AF fail-soft：server 不可达仅告警跳过
         try {
           await this.ctx.plugin(McpClient, clientConfig);
@@ -256,6 +285,24 @@ class OafLoaderService extends Service {
     this.skills = scanSkills(dir);
     // 4. 裸名别名由 oaf-server init 兜底触发（MCP client 工具注册是异步 fiber，
     //    loader init 时 schemas() 可能尚未包含 client 工具）
+  }
+
+  /**
+   * 包清单声明的 MCP server（AGENTS.md frontmatter mcpServers，声明序），只留配置目录存在的
+   * （configDir 缺省回落到 <server>/）。GET /system-prompt 的 MCP 概览按这个序列出（AF McpManager.loadConfigs）。
+   * @returns {Array<{server: string, dir: string}>}
+   */
+  declaredMcpServers() {
+    const root = this.config.configDir;
+    const declared = Array.isArray(this.frontmatter?.mcpServers) ? this.frontmatter.mcpServers : [];
+    const out = [];
+    for (const ms of declared) {
+      const server = String(ms?.server ?? '');
+      const preferred = String(ms?.configDir ?? '');
+      const dir = preferred && existsSync(join(root, preferred)) ? preferred : (existsSync(join(root, server)) ? server : '');
+      if (server && dir) out.push({ server, dir });
+    }
+    return out;
   }
 
   /** 裸名别名注册（MCP 工具 → AF 裸名透传）。返回 {registered, failed} 供调用方诊断。 */

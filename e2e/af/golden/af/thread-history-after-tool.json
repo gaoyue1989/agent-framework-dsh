@@ -14,7 +14,7 @@
       {
         "role": "user",
         "content": "[E2E:tool:echo](oaf-golden-echo)",
-        "msg_id": "ff56ad96-9c05-497a-a716-2dc7bfc86181",
+        "msg_id": "ca68cc66-389d-4fc2-a8e1-a8a98805e8db",
         "name": "${run}-user",
         "origin": "archive"
       },
@@ -46,7 +46,7 @@
           }
         ],
         "origin": "archive",
-        "reply_id": "7b824468-387b-48cc-912e-51c676e7256d"
+        "reply_id": "405f505c-701b-4ed6-ac1d-51bda0aa45c6"
       },
       {
         "role": "assistant",
@@ -60,7 +60,7 @@
           }
         ],
         "origin": "archive",
-        "reply_id": "7b824468-387b-48cc-912e-51c676e7256d"
+        "reply_id": "405f505c-701b-4ed6-ac1d-51bda0aa45c6"
       }
     ]
   }

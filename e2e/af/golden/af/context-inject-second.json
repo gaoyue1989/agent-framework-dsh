@@ -1,0 +1,16 @@
+{
+  "status": 201,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "sessionId": "${run}-ctx",
+    "key": "notice",
+    "title": "notice",
+    "contentChars": 13,
+    "totalChars": 36,
+    "maxTotalChars": 30000,
+    "created": true,
+    "effectiveFrom": "next_turn"
+  }
+}

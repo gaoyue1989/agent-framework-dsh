@@ -103,6 +103,41 @@ function normalizeRun(value, run) {
 }
 
 /**
+ * 文本归一：响应里的每个字符串先按规则做正则替换，再走键剔除。用于「易变但结构有规律」的值——
+ * 如 llm-calls 里 SYSTEM 提示词中的线程内部 id / 日期：剔掉整个 content 会连带丢掉提示词结构本身，
+ * 归一后才能既稳定又保留结构。规则集定义在 corpus.textRules，请求用 normalize 引用（也可内联数组）。
+ */
+function normalizeTexts(value, rules) {
+  if (rules.length === 0) return value;
+  if (typeof value === 'string') return rules.reduce((s, r) => s.replace(new RegExp(r.pattern, 'g'), r.replace), value);
+  if (Array.isArray(value)) return value.map(v => normalizeTexts(v, rules));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeTexts(v, rules)]));
+  }
+  return value;
+}
+
+/**
+ * 请求的 sortArrays（JSON 指针列表）：把这些路径上的数组按条目名排序后再比。用于「条目集合是契约、
+ * 先后不是」的响应——AF 的 /tools 序来自配置目录的文件系统迭代序，逐环境不同；llm-calls 的 tools 名集
+ * 来自 JVM Map 迭代序。字符串数组按字符串本身排序。
+ */
+function sortArraysOf(req, value) {
+  const keyOf = (item) => (typeof item === 'string' ? item : String(item?.name ?? item?.fullName ?? item?.id ?? JSON.stringify(item)));
+  for (const pointer of req.sortArrays ?? []) {
+    const parts = pointer.replace(/^\//, '').split('/');
+    let node = value;
+    for (let i = 0; i < parts.length && node && typeof node === 'object'; i++) {
+      const key = parts[i];
+      if (i === parts.length - 1 && Array.isArray(node[key])) {
+        node[key] = [...node[key]].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
+      } else node = node[key];
+    }
+  }
+  return value;
+}
+
+/**
  * 发一条请求。SSE 请求读到服务端关流为止；长时间无新数据（/subscribe 回放完只剩心跳）或超过
  * 总时长则截断并保留已收帧。
  */
@@ -152,10 +187,10 @@ async function send(base, req, run) {
       const text = await res.text();
       try { out.body = JSON.parse(text); } catch { out.body = text.slice(0, 2000); }
     }
-    return normalizeRun(out, run);
+    return sortArraysOf(req, normalizeTexts(normalizeRun(out, run), textRulesOf(req)));
   } catch (err) {
     if (!res) throw err;
-    return normalizeRun({ status: res.status, error: err.message }, run);
+    return sortArraysOf(req, normalizeTexts(normalizeRun({ status: res.status, error: err.message }, run), textRulesOf(req)));
   } finally {
     clearTimeout(idle);
     clearTimeout(total);
@@ -197,9 +232,11 @@ function diff(a, b, path = '', out = []) {
   return out;
 }
 
-const show = v => {
+/** GOLDEN_DEBUG=1：差异值不截断、条数不设上限（定位长文本差异时用）。 */
+const DEBUG = process.env.GOLDEN_DEBUG === '1';
+const show = (v) => {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
-  return s.length > 140 ? `${s.slice(0, 140)}…` : s;
+  return !DEBUG && s.length > 140 ? `${s.slice(0, 140)}…` : s;
 };
 
 /** 钉版构建目录里那个 jar 的身份（写进 _meta.json；上游 start-agent.sh 取的也是它）。 */
@@ -247,6 +284,8 @@ async function withEnv(base, up, action) {
 
 /** 请求的 scrub 键集：键名数组，或 corpus.scrubSets 里的具名集合。 */
 const scrubKeys = req => new Set(typeof req.scrub === 'string' ? (scrubSets[req.scrub] ?? []) : (req.scrub ?? []));
+/** 请求的文本归一规则：规则数组，或 corpus.textRules 里的具名集合。 */
+const textRulesOf = req => (typeof req.normalize === 'string' ? (textRuleSets[req.normalize] ?? []) : (req.normalize ?? []));
 
 async function capture(base) {
   const jar = arg('--base') ? null : jarOfBuild();
@@ -271,7 +310,7 @@ async function capture(base) {
     const diffs = diff(sorted(scrub(recorded.get(req.name), keys)), sorted(scrub(await send(base, req, again), keys)));
     if (diffs.length > 0) {
       unstable.push(req.name);
-      console.log(`[golden] 不稳定 ${req.name}（${diffs.length} 处）：${diffs.slice(0, 4).map(d => `${d.path} ${show(d.golden)} ≠ ${show(d.actual)}`).join('；')}`);
+      console.log(`[golden] 不稳定 ${req.name}（${diffs.length} 处）：${(DEBUG ? diffs : diffs.slice(0, 4)).map(d => `${d.path} ${show(d.golden)} ≠ ${show(d.actual)}`).join('；')}`);
     }
   }
   if (unstable.length > 0) {
@@ -304,7 +343,9 @@ async function compare(base) {
     }
     judged++;
     const keys = scrubKeys(req);
-    const golden = scrub(JSON.parse(readFileSync(file, 'utf8')), keys);
+    // 金标准落盘时已按当时的 sortArrays / 文本规则归一过；这里再过一遍，corpus 后补的规则对旧金标准同样生效
+    // （排序与「易变值 → 占位符」替换都幂等）
+    const golden = sortArraysOf(req, normalizeTexts(scrub(JSON.parse(readFileSync(file, 'utf8')), keys), textRulesOf(req)));
     let actual;
     try {
       actual = scrub(await send(base, req, run), keys);
@@ -316,8 +357,9 @@ async function compare(base) {
       console.log(`✅ ${req.name}`);
     } else {
       mismatched++;
-      console.log(`❌ ${req.name}（${diffs.length} 处差异${diffs.length > 8 ? '，仅列前 8 处' : ''}）`);
-      for (const d of diffs.slice(0, 8)) console.log(`    ${d.path}  金标准=${show(d.golden)}  dsh=${show(d.actual)}`);
+      const listed = DEBUG ? diffs : diffs.slice(0, 8);
+      console.log(`❌ ${req.name}（${diffs.length} 处差异${diffs.length > listed.length ? `，仅列前 ${listed.length} 处` : ''}）`);
+      for (const d of listed) console.log(`    ${d.path}  金标准=${show(d.golden)}  dsh=${show(d.actual)}`);
     }
   }
   const meta = existsSync(join(GOLDEN_DIR, '_meta.json')) ? JSON.parse(readFileSync(join(GOLDEN_DIR, '_meta.json'), 'utf8')) : {};
@@ -330,9 +372,10 @@ async function compare(base) {
 
 let corpus;
 let scrubSets;
+let textRuleSets;
 let run;
 async function main() {
-  ({ requests: corpus, scrubSets = {} } = JSON.parse(readFileSync(join(HERE, 'golden', 'corpus.json'), 'utf8')));
+  ({ requests: corpus, scrubSets = {}, textRules: textRuleSets = {} } = JSON.parse(readFileSync(join(HERE, 'golden', 'corpus.json'), 'utf8')));
   run = `oaf-golden-${Date.now().toString(36)}`;
   const base = arg('--base');
   if (mode === 'capture') return withEnv(base, upAf, capture);

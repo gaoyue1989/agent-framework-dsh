@@ -1,0 +1,384 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "text/event-stream"
+  },
+  "frames": [
+    {
+      "seq": 1,
+      "data": {
+        "type": "AGENT_START",
+        "id": "16b4b45379464dbb9d9ae23a121cb4b9",
+        "session_id": "${run}-dr1",
+        "created_at": 1796729713045,
+        "replyId": "4bd168c2c8ea4fa9b9a78b56b76aad29",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 2,
+      "data": {
+        "type": "MODEL_CALL_START",
+        "id": "0018fa12aefb43569c0eb904707f62b6",
+        "session_id": "${run}-dr1",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 3,
+      "data": {
+        "type": "THINKING_BLOCK_START",
+        "id": "2887ed8af338425886906398084dfdfa",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 4,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "f7386f6797fc44e5be93d19207c0dcce",
+        "session_id": "${run}-dr1",
+        "delta": "User",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 5,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "70db53a3d974455a8526f6fb7a68deaa",
+        "session_id": "${run}-dr1",
+        "delta": " asks",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 6,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "c50c0340860648a5a120d2d38267a3c2",
+        "session_id": "${run}-dr1",
+        "delta": " to call render_confirm",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 7,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "93edab7fd2cb47a8abcade4b5a5a57d0",
+        "session_id": "${run}-dr1",
+        "delta": "_card with order_id",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 8,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "6f7dcddf6d1d4eb19077e6875ddcc336",
+        "session_id": "${run}-dr1",
+        "delta": " o-1.",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 9,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "ad7411c83dac405ebb9b4add3ad39743",
+        "session_id": "${run}-dr1",
+        "delta": " Direct",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 10,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "454e43d2cff94099a61d4854eb085fe7",
+        "session_id": "${run}-dr1",
+        "delta": " tool",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 11,
+      "data": {
+        "type": "THINKING_BLOCK_DELTA",
+        "id": "217244a800d347ea8363183144c3a3a8",
+        "session_id": "${run}-dr1",
+        "delta": " call.",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "blockId": "thinking"
+      }
+    },
+    {
+      "seq": 12,
+      "data": {
+        "type": "THINKING_BLOCK_END",
+        "id": "768872662fd84593bb3cf6633d885ba7",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 13,
+      "data": {
+        "type": "TOOL_CALL_START",
+        "id": "3efa17f84be14b8db42d484c4e8ec459",
+        "session_id": "${run}-dr1",
+        "toolName": "mcp__order__render_confirm_card",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "directReturn": true,
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 14,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "4eef727ab8094bd7aa7b08325f59c9e0",
+        "session_id": "${run}-dr1",
+        "delta": "{\"order_id\": ",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "__fragment__",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a"
+      }
+    },
+    {
+      "seq": 15,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "be69919379404d77b03b6b929dca9978",
+        "session_id": "${run}-dr1",
+        "delta": "\"",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "__fragment__",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a"
+      }
+    },
+    {
+      "seq": 16,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "fd5a4af8bf32422788b93b5cfe2f850c",
+        "session_id": "${run}-dr1",
+        "delta": "o-1",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "__fragment__",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a"
+      }
+    },
+    {
+      "seq": 17,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "6ddd1e8121614a4f85b2d1cd00c3a2d8",
+        "session_id": "${run}-dr1",
+        "delta": "\"",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "__fragment__",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a"
+      }
+    },
+    {
+      "seq": 18,
+      "data": {
+        "type": "TOOL_CALL_DELTA",
+        "id": "95303d9ec8334a1980e70d1d08a4a140",
+        "session_id": "${run}-dr1",
+        "delta": "}",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "__fragment__",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a"
+      }
+    },
+    {
+      "seq": 19,
+      "data": {
+        "type": "TOOL_CALL_END",
+        "id": "c05046d19c894894bd289be9617c27f2",
+        "session_id": "${run}-dr1",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 20,
+      "data": {
+        "type": "tool_call_summary",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolName": "mcp__order__render_confirm_card",
+        "summary": "render_confirm_card o-1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "session_id": "${run}-dr1",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 21,
+      "data": {
+        "type": "stage_progress",
+        "stageIndex": 1,
+        "text": "正在调用 order 处理请求",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 22,
+      "data": {
+        "type": "MODEL_CALL_END",
+        "id": "0c25f41ad5b9408eaee3b20c67b42e43",
+        "session_id": "${run}-dr1",
+        "inputTokens": 7791,
+        "outputTokens": 47,
+        "cachedTokens": 0,
+        "totalTokens": 7838,
+        "replyId": "44bfe13b14ec48fe82b62897ae680f3a",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 23,
+      "data": {
+        "type": "TOOL_RESULT_START",
+        "id": "940e0697fd094326baeeed2f25188a68",
+        "session_id": "${run}-dr1",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "c9d3c27ef96644f18981175605e63464",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 24,
+      "data": {
+        "type": "TOOL_RESULT_TEXT_DELTA",
+        "id": "91fded506acb46939b36f6a8297faf52",
+        "session_id": "${run}-dr1",
+        "delta": "{\n  \"type\": \"confirm_card\",\n  \"title\": \"确认订单\",\n  \"order_id\": \"o-1\",\n  \"items\": [\n    {\n      \"name\": \"机械键盘\",\n      \"qty\": 1,\n      \"price\": 299.0\n    },\n    {\n      \"name\": \"USB-C 数据线\",\n      \"qty\": 2,\n      \"price\": 39.0\n    },\n    {\n      \"name\": \"显示器支架\",\n      \"qty\": 1,\n      \"price\": 71.0\n    }\n  ],\n  \"total\": 448.0,\n  \"note\": \"第一行\\n第二行  含双空格\\t结尾是制表符\",\n  \"sentinel\": \"DR-SENTINEL-7f3a9c\"\n}",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "c9d3c27ef96644f18981175605e63464"
+      }
+    },
+    {
+      "seq": 25,
+      "data": {
+        "type": "TOOL_RESULT_END",
+        "id": "854a928778744744bcfa25340f359ff8",
+        "session_id": "${run}-dr1",
+        "state": "SUCCESS",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolCallName": "mcp__order__render_confirm_card",
+        "replyId": "c9d3c27ef96644f18981175605e63464",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 26,
+      "data": {
+        "type": "tool_result_preview",
+        "toolCallId": "call_adb23936c10d4cc38383812c",
+        "toolName": "mcp__order__render_confirm_card",
+        "preview": "{",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "session_id": "${run}-dr1",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 27,
+      "data": {
+        "type": "TEXT_BLOCK_START",
+        "id": "f7ec8990a4de4ce3be4f2801407b4b96",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 28,
+      "data": {
+        "type": "TEXT_BLOCK_DELTA",
+        "id": "e536380cbf954f15b7748d7e2c2c4a4f",
+        "session_id": "${run}-dr1",
+        "delta": "{\n  \"type\": \"confirm_card\",\n  \"title\": \"确认订单\",\n  \"order_id\": \"o-1\",\n  \"items\": [\n    {\n      \"name\": \"机械键盘\",\n      \"qty\": 1,\n      \"price\": 299.0\n    },\n    {\n      \"name\": \"USB-C 数据线\",\n      \"qty\": 2,\n      \"price\": 39.0\n    },\n    {\n      \"name\": \"显示器支架\",\n      \"qty\": 1,\n      \"price\": 71.0\n    }\n  ],\n  \"total\": 448.0,\n  \"note\": \"第一行\\n第二行  含双空格\\t结尾是制表符\",\n  \"sentinel\": \"DR-SENTINEL-7f3a9c\"\n}",
+        "generateReason": "TOOL_RETURN_DIRECT",
+        "replyId": "c9d3c27ef96644f18981175605e63464",
+        "blockId": "8ff54cdd2d2947708fbdd3188f636481"
+      }
+    },
+    {
+      "seq": 29,
+      "data": {
+        "type": "TEXT_BLOCK_END",
+        "id": "4cd54b7c7e32410884821507907b85f7",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 30,
+      "data": {
+        "type": "AGENT_RESULT",
+        "id": "c27138231d284b25ab421168226ceea6",
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 31,
+      "data": {
+        "type": "turn_progress_summary",
+        "summary": "已调用 order 处理请求",
+        "stageCount": 1,
+        "session_id": "${run}-dr1",
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    },
+    {
+      "seq": 32,
+      "data": {
+        "type": "AGENT_END",
+        "id": "e60c913d88f94c4dbffdfd41efccb376",
+        "session_id": "${run}-dr1",
+        "usage": {
+          "input_tokens": 7791,
+          "cached_tokens": 0,
+          "output_tokens": 47,
+          "total_tokens": 7838,
+          "model_calls": 1
+        },
+        "elapsed_ms": 252,
+        "replyId": "904a7934-654e-44d0-a1af-c7330a15651d",
+        "turnId": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    }
+  ],
+  "wire": {
+    "dataSep": "",
+    "skeleton": "id:1\ndata:<json>\n\nid:2\ndata:<json>\n\nid:3\ndata:<json>\n\nid:4\ndata:<json>\n\nid:5\ndata:<json>\n\nid:6"
+  },
+  "closed": true
+}

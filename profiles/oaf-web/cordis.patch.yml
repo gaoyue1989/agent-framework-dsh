@@ -15,18 +15,11 @@
         host: !!js "process.env.SERVER_HOST === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1'"
         port: !!js "Number(process.env.SERVER_PORT ?? 8100)"
 
-# ── LLM 面（C14/C18）：LLM_* 契约 → pi-ai OpenAI 兼容网关路由 ──
-# apiKeyEnv 是凭据引用名（经 ctx.credentials 按请求解析），密钥本身不进配置。
+# ── LLM 面（C14/C18）：LLM_* 契约 → AF 口径的 OpenAI 兼容适配器（@oaf/oaf-llm，见下方 insert）──
+# dsh 自带的 pi-ai 路由停用：它的请求体形态（store / max_completion_tokens、消息与工具的包装）与 AF 的
+# 模型客户端不同，且配不到逐字段一致；平台与网关看到的模型出口要与 AF 无差别。
 - id: llm-pi-ai
-  config:
-    providers:
-      oaf-system:
-        api: openai-completions
-        baseURL: !!js "process.env.LLM_BASE_URL ?? 'http://127.0.0.1:18081/v1'"
-        apiKeyEnv: LLM_API_KEY
-        models:
-          - id: !!js "process.env.LLM_MODEL_ID ?? 'gpt-mock'"
-            input: [text, image]
+  disabled: true
 
 - id: agent-default-model
   config:
@@ -79,6 +72,13 @@
         heartbeatIntervalSeconds: !!js "Number(process.env.AGENT_SSE_HEARTBEAT_SECONDS ?? 20)"
         # 单轮停止开关（AF agent.turn-stop.enabled）：false 时 POST /threads/{sid}/stop 回 503
         turnStopEnabled: !!js "!['false', '0', 'no', 'off'].includes(String(process.env.AGENT_TURN_STOP_ENABLED ?? 'true').trim().toLowerCase())"
+
+# ── AF 模型出口：系统模型路由 oaf-system（LLM_BASE_URL / LLM_API_KEY / LLM_MODEL_ID 等由插件读 env）──
+- insert:
+    - id: oaf-llm
+      name: '@oaf/oaf-llm'
+      config:
+        provider: oaf-system
 
 # ── OAF 包加载（C4）：AGENTS.md 提示词 + mcp-configs MCP 桥 + 权限/ui/skills 元数据 ──
 - insert:

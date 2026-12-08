@@ -21,6 +21,9 @@ importers:
       '@oaf/oaf-contract':
         specifier: workspace:*
         version: link:packages/oaf-contract
+      '@oaf/oaf-llm':
+        specifier: workspace:*
+        version: link:packages/oaf-llm
       '@oaf/oaf-server':
         specifier: workspace:*
         version: link:packages/oaf-server
@@ -32,6 +35,18 @@ importers:
         version: 3.24.5(@types/node@26.6.4)
 
   packages/oaf-contract: {}
+
+  packages/oaf-llm:
+    dependencies:
+      '@deepseek-ai/cordis':
+        specifier: ~4.0.4
+        version: 4.0.4(@deepseek-ai/cordis-plugin-include@1.0.9)(@deepseek-ai/cordis-plugin-loader@1.0.5)
+      '@deepseek-ai/dsh-llm':
+        specifier: 0.2.0-rc.2
+        version: 0.2.0-rc.2(@deepseek-ai/cordis@4.0.4)
+      '@deepseek-ai/schemastery':
+        specifier: ~3.18.4
+        version: 3.18.4
 
   packages/oaf-loader:
     dependencies:
@@ -107,6 +122,9 @@ importers:
       '@oaf/oaf-common':
         specifier: workspace:*
         version: link:../oaf-common
+      '@oaf/oaf-contract':
+        specifier: workspace:*
+        version: link:../oaf-contract
 
   profiles/oaf-web:
     dependencies:
@@ -122,6 +140,9 @@ importers:
       '@oaf/oaf-loader':
         specifier: workspace:*
         version: link:../../packages/oaf-loader
+      '@oaf/oaf-llm':
+        specifier: workspace:*
+        version: link:../../packages/oaf-llm
       '@oaf/oaf-mysql-persistence':
         specifier: workspace:*
         version: link:../../packages/oaf-mysql-persistence

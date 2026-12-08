@@ -232,14 +232,15 @@ try {
     && seqOf(askTypes, 'AGENT_RESULT') < seqOf(askTypes, 'AGENT_END'),
     askTypes.join(' → '));
   // 帧面工具名恒为注册全名；摘要文案用裸名
+  // （AF ToolSummaryGenerator.callSummary：未识别工具 = 裸名 + 最短的标量参数；确认后续段才是「执行 <裸名>」兜底）
   const callStart = askFrames.find((f) => f.type === 'TOOL_CALL_START');
   check('TOOL_CALL_START 帧面为注册全名（toolName = mcp__platform-publisher__delete_service）',
     callStart?.toolName === TOOL && callStart.toolCallId === askTcid, JSON.stringify(callStart));
   const callEnd = askFrames.find((f) => f.type === 'TOOL_CALL_END');
   check('TOOL_CALL_END 帧面为注册全名', callEnd?.toolCallName === TOOL, JSON.stringify(callEnd));
   const askSummary = askFrames.find((f) => f.type === 'tool_call_summary');
-  check('摘要文案用裸名（执行 delete_service），toolName 仍为全名',
-    askSummary?.summary === '执行 delete_service' && askSummary?.toolName === TOOL, JSON.stringify(askSummary));
+  check('摘要文案用裸名 + 最短标量参数（delete_service fake），toolName 仍为全名',
+    askSummary?.summary === 'delete_service fake' && askSummary?.toolName === TOOL, JSON.stringify(askSummary));
 
   // 挂起期间状态面 + /confirm-stream 拒绝 → 恢复段 RESULT_END 为 DENIED + 工具体未执行
   const sid = sidOf(askFrames);

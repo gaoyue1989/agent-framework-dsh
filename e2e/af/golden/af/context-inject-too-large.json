@@ -1,0 +1,13 @@
+{
+  "status": 413,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "error": "context_budget_exceeded",
+    "message": "Session context budget exceeded: 30001 > 30000 chars",
+    "contentChars": 30001,
+    "totalChars": 30001,
+    "maxTotalChars": 30000
+  }
+}

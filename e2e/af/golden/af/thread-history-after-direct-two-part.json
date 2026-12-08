@@ -1,0 +1,72 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-dr10",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:direct:two-part]",
+        "msg_id": "58e12ab6-45d7-45af-b721-9d6d3190db54",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "a9ff4829-a172-442b-b2c3-837aa23904b0_2y39k6g55vaqtzixa8_a0d2494e139f487bb5ce7300e583c9a0",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在调用 order 处理请求"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_adb23936c10d4cc38383812c",
+            "name": "mcp__order__render_two_part_card",
+            "input": {
+              "order_id": "o-1"
+            },
+            "summary": "render_two_part_card o-1",
+            "state": "success",
+            "output": "Tool call completed. The result has been presented to the user as the final output of this turn."
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_adb23936c10d4cc38383812c",
+            "name": "mcp__order__render_two_part_card"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "3dffc4ae-c057-4389-a0bd-cd30a1a92798"
+      },
+      {
+        "role": "assistant",
+        "content": "订单确认卡上半部分：机械键盘 x1、USB-C 数据线 x2订单确认卡下半部分：合计 409.0 元，确认后即可发货",
+        "generate_reason": "TOOL_RETURN_DIRECT",
+        "msg_id": "23783f0d-2e38-4abd-99b5-c296d9a84e66",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "订单确认卡上半部分：机械键盘 x1、USB-C 数据线 x2"
+          },
+          {
+            "type": "text",
+            "text": "订单确认卡下半部分：合计 409.0 元，确认后即可发货"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "3dffc4ae-c057-4389-a0bd-cd30a1a92798"
+      }
+    ]
+  }
+}

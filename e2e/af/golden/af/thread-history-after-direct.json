@@ -1,0 +1,68 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-dr1",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:direct:render]",
+        "msg_id": "91e780ba-e680-4c95-8ef8-3a6aa76f1712",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "msg_id": "a9ff4829-a172-442b-b2c3-837aa23904b0_2y39k6g55vaqtzixa8_a0d2494e139f487bb5ce7300e583c9a0",
+        "name": "E2E Test Agent",
+        "stages": [
+          "正在调用 order 处理请求"
+        ],
+        "tool_calls": [
+          {
+            "id": "call_adb23936c10d4cc38383812c",
+            "name": "mcp__order__render_confirm_card",
+            "input": {
+              "order_id": "o-1"
+            },
+            "summary": "render_confirm_card o-1",
+            "state": "success",
+            "output": "Tool call completed. The result has been presented to the user as the final output of this turn."
+          }
+        ],
+        "blocks": [
+          {
+            "type": "tool",
+            "id": "call_adb23936c10d4cc38383812c",
+            "name": "mcp__order__render_confirm_card"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "904a7934-654e-44d0-a1af-c7330a15651d"
+      },
+      {
+        "role": "assistant",
+        "content": "{\n  \"type\": \"confirm_card\",\n  \"title\": \"确认订单\",\n  \"order_id\": \"o-1\",\n  \"items\": [\n    {\n      \"name\": \"机械键盘\",\n      \"qty\": 1,\n      \"price\": 299.0\n    },\n    {\n      \"name\": \"USB-C 数据线\",\n      \"qty\": 2,\n      \"price\": 39.0\n    },\n    {\n      \"name\": \"显示器支架\",\n      \"qty\": 1,\n      \"price\": 71.0\n    }\n  ],\n  \"total\": 448.0,\n  \"note\": \"第一行\\n第二行  含双空格\\t结尾是制表符\",\n  \"sentinel\": \"DR-SENTINEL-7f3a9c\"\n}",
+        "generate_reason": "TOOL_RETURN_DIRECT",
+        "msg_id": "f20a674c-0a2d-4148-a043-86318431fac1",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "{\n  \"type\": \"confirm_card\",\n  \"title\": \"确认订单\",\n  \"order_id\": \"o-1\",\n  \"items\": [\n    {\n      \"name\": \"机械键盘\",\n      \"qty\": 1,\n      \"price\": 299.0\n    },\n    {\n      \"name\": \"USB-C 数据线\",\n      \"qty\": 2,\n      \"price\": 39.0\n    },\n    {\n      \"name\": \"显示器支架\",\n      \"qty\": 1,\n      \"price\": 71.0\n    }\n  ],\n  \"total\": 448.0,\n  \"note\": \"第一行\\n第二行  含双空格\\t结尾是制表符\",\n  \"sentinel\": \"DR-SENTINEL-7f3a9c\"\n}"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "904a7934-654e-44d0-a1af-c7330a15651d"
+      }
+    ]
+  }
+}

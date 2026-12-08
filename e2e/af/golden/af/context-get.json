@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "sessionId": "${run}-ctx",
+    "totalChars": 19,
+    "maxTotalChars": 30000,
+    "entries": [
+      {
+        "key": "headline",
+        "title": "今日头条",
+        "contentChars": 6,
+        "createdAt": "2026-12-08T19:35:11.93+08:00",
+        "updatedAt": "2026-12-08T19:35:11.95+08:00"
+      },
+      {
+        "key": "notice",
+        "title": "notice",
+        "contentChars": 13,
+        "createdAt": "2026-12-08T19:35:11.94+08:00",
+        "updatedAt": "2026-12-08T19:35:11.94+08:00"
+      }
+    ]
+  }
+}

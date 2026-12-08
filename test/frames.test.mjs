@@ -7,7 +7,6 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   createTurnSerializer,
   settledEventFrames,
@@ -16,38 +15,15 @@ import {
   frameUsage,
 } from '@oaf/oaf-server/frames';
 import { controlFrames, SseWriter } from '@oaf/oaf-server/sse';
-
-const goldenFrames = (name) => JSON.parse(
-  readFileSync(new URL(`../e2e/af/golden/af/${name}.json`, import.meta.url), 'utf8'),
-).frames.map((f) => f.data);
-
-/** 尚未接入的 AF 合成帧（阶段进度，P2）：比对时从金标准里剔除，接入后从集合里移除 */
-const PENDING_FRAME_TYPES = new Set(['stage_progress', 'turn_progress_summary']);
-/** 参与逐帧比对的稳定字段（词表字段） */
-const STABLE_FIELDS = ['delta', 'toolName', 'toolCallName', 'toolCallId', 'blockId', 'state', 'summary', 'preview', 'stageIndex', 'text'];
-
-/** 帧骨架：类型 + 键序 + 稳定字段。 */
-const skeleton = (frames) => frames.map((f) => ({
-  type: f.type,
-  keys: Object.keys(f),
-  ...Object.fromEntries(STABLE_FIELDS.filter((k) => k in f).map((k) => [k, f[k]])),
-}));
-
-const settled = (type, data = {}) => ({ type, seq: 0, time: 0, data });
-const live = (chunk) => ({ type: 'chunk', chunk });
+// 金标准读取 / 帧骨架 / 驱动器 / 直返场景还原：与结果直返的服务器侧单测共用同一批夹具
+import { STABLE_FIELDS, directScenario, drive, goldenFrames, live, settled, skeleton } from './helpers/af-frames.mjs';
 
 function serializer() {
   return createTurnSerializer({ sessionId: 's1' });
 }
 
-/** 驱动一轮 turn：事件按给定顺序喂入，返回全部输出帧。 */
-function drive(s, steps) {
-  const out = [];
-  for (const [kind, payload] of steps) {
-    out.push(...(kind === 'live' ? liveStreamFrames(s, payload) : settledEventFrames(s, payload)));
-  }
-  return out;
-}
+/** 尚未接入的 AF 合成帧：比对时从金标准里剔除，接入后从集合里移除（阶段进度已接入，现为空集） */
+const PENDING_FRAME_TYPES = new Set([]);
 
 test('普通对话：帧序列、键序与稳定字段与 AF 金标准逐帧一致', () => {
   const golden = goldenFrames('chat-plain-stream');
@@ -172,11 +148,8 @@ test('工具调用：replyId 归属（同一步的两个调用同 replyId、结�
   assert.equal(Number.isInteger(end.elapsed_ms) && end.elapsed_ms >= 0, true);
 });
 
-test('工具名：帧面恒为注册全名，摘要文案用裸名（AF 契约）', () => {
-  const s = createTurnSerializer({
-    sessionId: 's1',
-    summaryToolName: (n) => String(n).replace(/^mcp__[^_]+__/, ''),
-  });
+test('工具名：帧面恒为注册全名，摘要文案用末段名 + 首个短参数（AF ToolSummaryGenerator 的未识别工具兜底）', () => {
+  const s = createTurnSerializer({ sessionId: 's1' });
   const frames = drive(s, [
     ['live', live({ type: 'tool-call-delta', index: 0, id: 'q1', name: 'mcp__approval__submit_application', argumentsDelta: '{"application_id":"APP-1"}' })],
     ['live', live({ type: 'block-end', index: 0 })],
@@ -185,7 +158,7 @@ test('工具名：帧面恒为注册全名，摘要文案用裸名（AF 契约�
   ]);
   const summary = frames.find((f) => f.type === 'tool_call_summary');
   assert.equal(summary.toolName, 'mcp__approval__submit_application');
-  assert.equal(summary.summary, '执行 submit_application');
+  assert.equal(summary.summary, 'submit_application APP-1');
   assert.equal(frames.find((f) => f.type === 'TOOL_CALL_START').toolName, 'mcp__approval__submit_application');
   assert.equal(frames.find((f) => f.type === 'TOOL_RESULT_END').toolCallName, 'mcp__approval__submit_application');
   // 合成帧无事件 id；replyId = turnId
@@ -200,7 +173,7 @@ test('结算兜底（冷恢复/无活流）：tool/call 补发 START+END+摘要'
   const frames = settledEventFrames(s, settled('tool/call', { callId: 'c2', name: 'write_file', arguments: '{"path":"a.md"}' }));
   assert.deepEqual(frames.map((f) => f.type), ['TOOL_CALL_START', 'TOOL_CALL_END', 'tool_call_summary']);
   assert.equal(frames[0].toolName, 'write_file');
-  assert.equal(frames[2].summary, '写入 a.md');
+  assert.equal(frames[2].summary, '创建 a.md', 'write_file → 「创建 路径 [N行]」');
 });
 
 test('tool/result → TOOL_RESULT_START/TEXT_DELTA/END + 预览；isError → ERROR、人工拒绝 → DENIED', () => {
@@ -216,10 +189,19 @@ test('tool/result → TOOL_RESULT_START/TEXT_DELTA/END + 预览；isError → ER
     message: { toolCallId: 'c1', isError: true, content: [{ type: 'text', text: 'boom' }] },
   }));
   assert.equal(bad.find((f) => f.type === 'TOOL_RESULT_END').state, 'ERROR');
+  assert.equal(bad.find((f) => f.type === 'tool_result_preview').preview, '❌ 执行失败', '非 SUCCESS 优先展示终态');
 
   s.deniedCalls.add('c1');
   const denied = settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'c1', content: [] } }));
   assert.equal(denied.find((f) => f.type === 'TOOL_RESULT_END').state, 'DENIED');
+  assert.equal(denied.find((f) => f.type === 'tool_result_preview').preview, '❌ 已被拒绝');
+
+  // SUCCESS 且无有效内容：不发预览帧（AF resultPreview 返回 null）
+  const blank = settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'c0', content: [{ type: 'text', text: '  ' }] } }));
+  assert.equal(blank.some((f) => f.type === 'tool_result_preview'), false);
+  // 预览取首个非空行、压缩空白、120 字截断
+  const multi = settledEventFrames(s, settled('tool/result', { message: { toolCallId: 'c0', content: [{ type: 'text', text: '\n\n{\n  "type": "card"\n' }] } }));
+  assert.equal(multi.find((f) => f.type === 'tool_result_preview').preview, '{');
 });
 
 test('HITL 恢复段：RESULT_END 后补「执行 X」兜底摘要，再发结果预览（只补一次；上游 e2e H2 同款次序）', () => {
@@ -307,4 +289,105 @@ test('SSE 线上格式：事件帧 id:<seq> + data:<json>（冒号后无空格�
 test('textOfBlocks 只拼 text 块', () => {
   assert.equal(textOfBlocks([{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }]), 'ab');
   assert.equal(textOfBlocks(undefined), '');
+});
+
+// ── 结果直返（AF config.yaml direct_return + SDK returnDirect；DR 组金标准）────────────────────
+
+/** AF 金标准的 MODEL_CALL_END 用量 → dsh usage（inputTokens 只算缓存未命中部分）。 */
+test('结果直返（单 text 块）：TOOL_CALL_START 带 directReturn；结果后以 TOOL_RETURN_DIRECT 文本块收尾，不再调模型', () => {
+  const { golden, steps, directTools } = directScenario('chat-direct-render');
+  const s = serializer();
+  s.directTools = directTools;
+  const frames = drive(s, steps);
+  assert.deepEqual(skeleton(frames), skeleton(golden));
+  const delta = frames.find((f) => f.type === 'TEXT_BLOCK_DELTA' && f.generateReason === 'TOOL_RETURN_DIRECT');
+  assert.equal(delta.delta, golden.find((f) => f.type === 'TEXT_BLOCK_DELTA' && f.generateReason).delta, '直返文本 = 工具结果原文');
+  assert.equal(delta.turnId, undefined, 'delta 帧不带 turnId');
+  assert.equal('id' in frames.find((f) => f.type === 'turn_progress_summary'), false);
+});
+
+test('结果直返（多 text 块）：结果逐块 TOOL_RESULT_TEXT_DELTA，直返逐块 TEXT_BLOCK_*（块间无分隔）', () => {
+  const { golden, steps, directTools } = directScenario('chat-direct-two-part');
+  const s = serializer();
+  s.directTools = directTools;
+  const frames = drive(s, steps);
+  assert.deepEqual(skeleton(frames), skeleton(golden));
+  const previews = frames.filter((f) => f.type === 'tool_result_preview');
+  assert.equal(previews[0].preview, '订单确认卡上半部分：机械键盘 x1、USB-C 数据线 x2订单确认卡下半部分：合计 409.0 元，确认后即可发货', '预览取多块无分隔拼接');
+});
+
+test('结果直返（纯图片）：TOOL_RESULT_DATA_DELTA 随帧下发图片；AGENT_END 前补发空的直返完成信号帧', () => {
+  const { golden, steps, directTools } = directScenario('chat-direct-image');
+  const s = serializer();
+  s.directTools = directTools;
+  const frames = drive(s, steps);
+  assert.deepEqual(skeleton(frames), skeleton(golden));
+  const signal = frames.filter((f) => f.type === 'TEXT_BLOCK_DELTA' && f.generateReason === 'TOOL_RETURN_DIRECT');
+  assert.equal(signal.length, 1);
+  assert.equal(signal[0].delta, '');
+  assert.equal('id' in signal[0], false, '合成信号帧无事件 id');
+  assert.deepEqual(Object.keys(signal[0]), ['type', 'delta', 'generateReason', 'session_id', 'replyId', 'turnId']);
+});
+
+test('直返工具失败 / 空内容：不短路，结果回喂模型（空内容已在服务器侧归一为 ERROR）；混批不短路', () => {
+  for (const name of ['chat-direct-fail', 'chat-direct-empty']) {
+    const { golden, steps, directTools } = directScenario(name);
+    const s = serializer();
+    s.directTools = directTools;
+    const frames = drive(s, steps);
+    assert.deepEqual(skeleton(frames), skeleton(golden), name);
+    assert.equal(frames.some((f) => f.generateReason === 'TOOL_RETURN_DIRECT'), false, `${name}：失败 / 空内容不直返`);
+    assert.equal(s.directReturn, null, '未登记短路');
+  }
+  const { golden, steps, directTools } = directScenario('chat-direct-mixed');
+  const s = serializer();
+  s.directTools = directTools;
+  const frames = drive(s, steps);
+  // 并行批次的 TOOL_RESULT_* 先后（AF：两个 START 在前）不属本项契约：帧集合一致即可，其余帧逐帧比对
+  const isResult = (f) => f.type.startsWith('TOOL_RESULT_');
+  assert.deepEqual(skeleton(frames.filter((f) => !isResult(f))), skeleton(golden.filter((f) => !isResult(f))));
+  const byShape = (list) => list.map((x) => JSON.stringify(x)).sort();
+  assert.deepEqual(byShape(skeleton(frames.filter(isResult))), byShape(skeleton(golden.filter(isResult))));
+  assert.deepEqual(frames.filter((f) => f.type === 'TOOL_CALL_START').map((f) => f.directReturn), [undefined, true]);
+  assert.equal(frames.some((f) => f.generateReason === 'TOOL_RETURN_DIRECT'), false, '混批不直返');
+});
+
+test('活流块切换：思维 / 正文 / 上一个工具调用块在下一类块开始时收口（dsh 到流末才发 block-end，迟到的收口不重发）', () => {
+  // OpenAI 式流没有块边界：dsh 的装配器到流末才按块序统一发 block-end；AF 的块在下一类块开始时结束
+  const s = serializer();
+  const frames = drive(s, [
+    ['event', settled('step/start')],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'reasoning' })],
+    ['live', live({ type: 'reasoning-delta', index: 0, text: '想一想' })],
+    ['live', live({ type: 'block-start', index: 1, blockType: 'toolCall' })],
+    ['live', live({ type: 'tool-call-delta', index: 1, id: 'a', name: 'echo', argumentsDelta: '' })],
+    ['live', live({ type: 'tool-call-delta', index: 1, id: 'a', argumentsDelta: '{"text":"x"}' })],
+    ['live', live({ type: 'block-start', index: 2, blockType: 'toolCall' })],
+    ['live', live({ type: 'tool-call-delta', index: 2, id: 'b', name: 'echo', argumentsDelta: '{"text":"y"}' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['live', live({ type: 'block-end', index: 1 })],
+    ['live', live({ type: 'block-end', index: 2 })],
+    ['event', settled('assistant/message', { message: { content: [] }, usage: {} })],
+  ]);
+  const structural = frames.filter((f) => !f.type.endsWith('_DELTA')).map((f) => f.type);
+  assert.deepEqual(structural, [
+    'MODEL_CALL_START', 'THINKING_BLOCK_START', 'THINKING_BLOCK_END',
+    'TOOL_CALL_START', 'TOOL_CALL_END', 'tool_call_summary', 'TOOL_CALL_START', 'TOOL_CALL_END', 'tool_call_summary',
+    'stage_progress', 'MODEL_CALL_END',
+  ]);
+  assert.deepEqual(frames.filter((f) => f.type === 'THINKING_BLOCK_END').length, 1);
+
+  // 思维 → 正文：思维块在正文块开始时收口
+  const text = drive(serializer(), [
+    ['event', settled('step/start')],
+    ['live', live({ type: 'block-start', index: 0, blockType: 'reasoning' })],
+    ['live', live({ type: 'reasoning-delta', index: 0, text: '想一想' })],
+    ['live', live({ type: 'block-start', index: 1, blockType: 'text' })],
+    ['live', live({ type: 'text-delta', index: 1, text: '答' })],
+    ['live', live({ type: 'block-end', index: 0 })],
+    ['live', live({ type: 'block-end', index: 1 })],
+  ]);
+  assert.deepEqual(text.filter((f) => !f.type.endsWith('_DELTA')).map((f) => f.type), [
+    'MODEL_CALL_START', 'THINKING_BLOCK_START', 'THINKING_BLOCK_END', 'TEXT_BLOCK_START', 'TEXT_BLOCK_END',
+  ]);
 });

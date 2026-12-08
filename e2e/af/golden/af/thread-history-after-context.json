@@ -1,0 +1,46 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-ctx",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [
+      {
+        "key": "headline",
+        "title": "今日头条",
+        "content": "覆盖后的头条",
+        "content_chars": 6,
+        "created_at": "2026-12-08T19:35:11.93+08:00",
+        "updated_at": "2026-12-08T19:35:11.95+08:00"
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:plain] oaf-golden",
+        "msg_id": "eee3e482-ba6c-4485-a9bb-196c3313d607",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "端到端链路畅通，测试正常。",
+        "msg_id": "523520fa-02d1-407b-9d84-1eb8494bfa35_cc38f08f6099449e8bc2847d4ba89642",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "端到端链路畅通，测试正常。"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "efc5e078-1f93-4434-a2ac-f9581dd0e682"
+      }
+    ]
+  }
+}

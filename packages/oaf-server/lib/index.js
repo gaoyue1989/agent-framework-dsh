@@ -16,25 +16,38 @@
  *
  * @module @oaf/oaf-server
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { Service } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { admitEncodedImages } from '@deepseek-ai/dsh-attachment';
 import { createPool, ensureDatabase, migrate, withTxn } from '@oaf/oaf-common';
+import { AF_CUSTOM_TOOL_NAMES, AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool-catalog';
 import { badRequest, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
-import { normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
+import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
 import { formatUtcDateTime } from '@oaf/oaf-contract/time';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
+import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
+import { buildSystemPrompt, loggedSystemText, mcpServersSection, presetLoggedSystemText } from './af-prompt.js';
+import { AF_SAMPLING, isBusinessTool, projectRequest, resolveToolWhitelist, simpleMessages, visibleToolSchemas } from './model-wire.js';
+import { TITLE_CALL_TIMEOUT_MS, TITLE_MAX_INPUT_LEN, TITLE_MAX_OUTPUT_TOKENS, TITLE_SYSTEM_PROMPT, fallbackTitle, sanitizeTitle } from './title.js';
 import { SessionEventStore, createEventLogFromEnv } from './event-store.js';
+import { buildToolsView } from './tools-view.js';
+import {
+  DEFAULT_FLUSH_PROMPT, MemoryFlushThrottle, appendLedger, buildFlushInput, createTranscript, isNoReply, ledgerPath,
+  readTextOrNull, serializeConversation,
+} from './memory-flush.js';
 import { headerUserId, pathSessionId, readBody, readJson, requesterOf, requestPath, sendHttpError, sendJson, sendNotFound, sendSpringNotFound } from './http.js';
 import { SseWriter, controlFrames } from './sse.js';
-import { createTurnSerializer, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames } from './frames.js';
+import { createTurnSerializer, resultStartFrame, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames } from './frames.js';
+import { parseStageContent } from '@oaf/oaf-contract/stage-progress';
+import { UPLOAD_SECTION_MARKER, buildHistoryView, pendingConfirmView } from './history-view.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
 
 export const name = 'oaf-server';
 /** 服务依赖：webserver（路由）+ agents（协议驱动）+ sessionPersistence（resume/history）+ oafLoader（包元数据）+ oafTools（内置工具）。 */
-export const inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments'];
+export const inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm'];
 
 const MIGRATIONS = [
   {
@@ -112,6 +125,39 @@ const MIGRATIONS = [
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     ],
   },
+  {
+    version: 5,
+    name: 'oaf-server-session-context-v5',
+    sql: [
+      // AF session_context 同构（接口级）：会话级上下文注入条目，同 key 覆盖（CX 组）
+      `CREATE TABLE IF NOT EXISTS session_context (
+         session_id VARCHAR(255) NOT NULL,
+         ctx_key VARCHAR(64) NOT NULL,
+         title VARCHAR(255) NOT NULL DEFAULT '',
+         content MEDIUMTEXT NOT NULL,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+         PRIMARY KEY (session_id, ctx_key)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    ],
+  },
+  {
+    version: 6,
+    name: 'oaf-server-direct-return-v6',
+    sql: [
+      // 结果直返留痕（DR 组）：直返工具结果的原始 MCP 块。dsh 会话日志放不下自定义事件类型，
+      // 直返收尾消息（history 的 generate_reason=TOOL_RETURN_DIRECT、模型侧回喂的助手消息）由这张表重建
+      `CREATE TABLE IF NOT EXISTS direct_return (
+         session_id VARCHAR(255) NOT NULL,
+         call_id VARCHAR(128) NOT NULL,
+         reply_id VARCHAR(64) NOT NULL DEFAULT '',
+         last_call_id VARCHAR(128) NOT NULL DEFAULT '',
+         blocks_json MEDIUMTEXT NOT NULL,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         PRIMARY KEY (session_id, call_id)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    ],
+  },
 ];
 
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
@@ -125,11 +171,61 @@ const TURN_INTENT_FAILED_TTL_MS = 10 * 60_000;
 const STOP_POLL_MS = 1000;
 /** confirm 恢复段的抢锁等待上限（AF ConfirmController.ACQUIRE_WAIT = 10s：桥接 ask 段收尾窗口） */
 const CONFIRM_ACQUIRE_WAIT_MS = 10_000;
+/** 记忆抽取调用的整体时限（AF 无专属超时：按模型读超时 AGENT_HTTP_READ_TIMEOUT_SECONDS 的缺省 180s 计）。 */
+const FLUSH_CALL_TIMEOUT_MS = 180_000;
 /** 事件 id（AF：UUID 去连字符） */
 const newEventId = () => randomUUID().replaceAll('-', '');
 
+const UPLOAD_HINT_TAIL = '\n请用 read_file / list_files 工具或沙箱脚本处理这些文件；read_file 的路径可原样使用，如用 shell，路径含空格、引号等特殊字符时务必用双引号包裹（裸引用含引号的路径必语法错误）。';
+/** 用户消息里的上传文件路径提示块（AF UploadWorkspaceInjector.buildContentBlocks 的追加文本块；起始标记见 history-view）。 */
+const uploadHint = (workspacePaths) => `${UPLOAD_SECTION_MARKER}用户上传了文件（工作区相对路径）：\n- ${workspacePaths.join('\n- ')}${UPLOAD_HINT_TAIL}`;
+
+/** 预置轮的合成模型输出（dsh StreamChunk 协议）：一整段答案作为一个 text 块下发，随后正常收尾。 */
+async function* presetAnswerStream(text) {
+  yield { type: 'block-start', index: 0, blockType: 'text' };
+  yield { type: 'text-delta', index: 0, text };
+  yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+  yield { type: 'finish', reason: { kind: 'stop' } };
+}
+
+/** 包一层模型输出流：透传 chunk，记下 usage，流结束（正常 / 提前退出 / 异常）时回调。 */
+function observeStream(stream, record) {
+  const startedAt = Date.now();
+  let usage;
+  let settled = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    record.complete(usage, Date.now() - startedAt);
+  };
+  return {
+    [Symbol.asyncIterator]() {
+      const iterator = stream[Symbol.asyncIterator]();
+      return {
+        async next() {
+          const item = await iterator.next();
+          if (!item.done && item.value?.type === 'usage') usage = item.value.usage;
+          if (item.done) settle();
+          return item;
+        },
+        async return(value) {
+          settle();
+          return iterator.return ? iterator.return(value) : { done: true, value };
+        },
+        async throw(error) {
+          settle();
+          if (iterator.throw) return iterator.throw(error);
+          throw error;
+        },
+      };
+    },
+  };
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const isJavaBlank = (value) => value == null || /^[ \t\n\u000b\f\r]*$/.test(String(value));
+/** 直返结果是否可呈现（AF DirectReturnMcpTool）：有任一非文本块，或有任一非空文本块。 */
+const isPresentable = (blocks) => !Array.isArray(blocks) || blocks.some((b) => b?.type !== 'text' || !isJavaBlank(b?.text));
 
 /** AF extractThreadId：`{slug}__{threadId}` 取最后一个 `__` 之后；无则原样。 */
 function threadIdOf(sessionId) {
@@ -188,7 +284,7 @@ class SessionStore {
   async deleteSession(sessionId) {
     let affected = 0;
     await withTxn(this.pool, async (conn) => {
-      for (const t of ['session_user', 'confirm_context', 'llm_call', 'file_asset', 'turn_intent', 'session_event']) {
+      for (const t of ['session_user', 'confirm_context', 'llm_call', 'file_asset', 'turn_intent', 'session_event', 'session_context', 'direct_return']) {
         const [r] = await conn.query(`DELETE FROM ${t} WHERE session_id = ?`, [sessionId]);
         affected += r.affectedRows;
       }
@@ -247,6 +343,118 @@ class TurnIntentStore {
       console.warn(`[oaf-server] TurnIntentStore: find failed (sid=${sessionId}): ${err?.message ?? err}`);
       return null;
     }
+  }
+}
+
+/** 事务内用于「回滚并返回裁决」的哨兵（AF：conn.rollback() 后 return outcome）。 */
+class Rollback extends Error {
+  constructor(outcome) {
+    super('rollback');
+    this.outcome = outcome;
+  }
+}
+
+/** 会话上下文注入的校验与上限（AF SessionContextStore）。 */
+const CONTEXT_KEY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const CONTEXT_MAX_TITLE_CHARS = 255;
+const CONTEXT_MAX_ENTRIES = 50;
+const CONTEXT_ENTRY_RENDER_OVERHEAD = 8;
+const CONTEXT_MAX_TOTAL_CHARS = Number(process.env.AGENT_SESSION_CONTEXT_MAX_TOTAL_CHARS ?? 30000);
+
+/**
+ * 会话级上下文注入（AF SessionContextStore 同构，接口级）：校验 → 保留命名空间 / 归属裁决 → 认领会话 →
+ * 预算（各条目正文字符合计；渲染口径另计 key / title 与每条 8 字符的包裹）→ 条目上限（新 key 时 50 条）。
+ * 同 key 覆盖（条目的创建序不变）。
+ */
+class SessionContextStore {
+  constructor(pool) {
+    this.pool = pool;
+    this.maxTotalChars = CONTEXT_MAX_TOTAL_CHARS;
+  }
+
+  async existsAsUserId(conn, userId) {
+    if (userId == null || userId === '' || userId === PLACEHOLDER_USER) return false;
+    const [rows] = await conn.query('SELECT 1 FROM session_user WHERE user_id = ? LIMIT 1', [userId]);
+    return rows.length > 0;
+  }
+
+  async upsert(sessionId, requester, key, title, content) {
+    if (key == null || !CONTEXT_KEY_PATTERN.test(String(key))) throw badRequest('key must match [A-Za-z0-9._-]{1,64}');
+    if (title != null && String(title).length > CONTEXT_MAX_TITLE_CHARS) throw badRequest(`title must not exceed ${CONTEXT_MAX_TITLE_CHARS} characters`);
+    if (title != null && /[\n\r]/.test(String(title))) throw badRequest('title must be a single line');
+    if (content == null || isJavaBlank(content)) throw badRequest('content is required');
+    if (isReservedSessionId(sessionId)) return { kind: 'not_owned' };
+    const body = String(content);
+    const effectiveTitle = isJavaBlank(title) ? String(key) : String(title);
+    try {
+      return await withTxn(this.pool, async (conn) => {
+        if (sessionId !== requester && (await this.existsAsUserId(conn, sessionId))) throw new Rollback({ kind: 'not_owned' });
+        // 认领：只触碰 updated_at，不改写既有归属
+        await conn.query(
+          'INSERT INTO session_user (session_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP(3)',
+          [sessionId, requester],
+        );
+        const [ownerRows] = await conn.query('SELECT user_id FROM session_user WHERE session_id = ? FOR UPDATE', [sessionId]);
+        const owner = ownerRows[0]?.user_id ?? null;
+        if (!isOwner(owner, requester)) throw new Rollback({ kind: 'not_owned' });
+        if (owner === PLACEHOLDER_USER) {
+          await conn.query('UPDATE session_user SET user_id = ? WHERE session_id = ?', [requester, sessionId]);
+        }
+        const [entries] = await conn.query(
+          'SELECT ctx_key, title, content FROM session_context WHERE session_id = ? FOR UPDATE',
+          [sessionId],
+        );
+        const others = entries.filter((e) => e.ctx_key !== key);
+        const keyExists = entries.length !== others.length;
+        const otherChars = others.reduce((sum, e) => sum + String(e.content).length, 0);
+        const totalChars = otherChars + body.length;
+        if (totalChars > this.maxTotalChars) throw new Rollback({ kind: 'budget', contentChars: body.length, totalChars });
+        const nextCount = others.length + 1;
+        if (!keyExists && nextCount > CONTEXT_MAX_ENTRIES) {
+          throw new Rollback({ kind: 'entry_limit', count: nextCount, maxEntries: CONTEXT_MAX_ENTRIES });
+        }
+        const rendered = others.reduce((sum, e) => sum + e.ctx_key.length + String(e.title).length + String(e.content).length + CONTEXT_ENTRY_RENDER_OVERHEAD, 0)
+          + key.length + effectiveTitle.length + body.length + CONTEXT_ENTRY_RENDER_OVERHEAD;
+        if (rendered > this.maxTotalChars) throw new Rollback({ kind: 'budget', contentChars: body.length, totalChars: rendered });
+        await conn.query(
+          `INSERT INTO session_context (session_id, ctx_key, title, content) VALUES (?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE title = VALUES(title), content = VALUES(content)`,
+          [sessionId, key, effectiveTitle, body],
+        );
+        return { kind: 'accepted', key, title: effectiveTitle, contentChars: body.length, totalChars, maxTotalChars: this.maxTotalChars, created: !keyExists };
+      });
+    } catch (err) {
+      if (err instanceof Rollback) return { ...err.outcome, maxTotalChars: this.maxTotalChars };
+      throw err;
+    }
+  }
+
+  async remove(sessionId, requester, key) {
+    if (isReservedSessionId(sessionId)) return { kind: 'not_owned' };
+    try {
+      return await withTxn(this.pool, async (conn) => {
+        if (sessionId !== requester && (await this.existsAsUserId(conn, sessionId))) throw new Rollback({ kind: 'not_owned' });
+        const [ownerRows] = await conn.query('SELECT user_id FROM session_user WHERE session_id = ? FOR UPDATE', [sessionId]);
+        if (!isOwner(ownerRows[0]?.user_id ?? null, requester)) throw new Rollback({ kind: 'not_owned' });
+        const [del] = await conn.query('DELETE FROM session_context WHERE session_id = ? AND ctx_key = ?', [sessionId, key]);
+        return { kind: del.affectedRows === 0 ? 'not_found' : 'deleted', key };
+      });
+    } catch (err) {
+      if (err instanceof Rollback) return err.outcome;
+      throw err;
+    }
+  }
+
+  /** 会话的全部条目（按创建序；同 key 覆盖不改变次序）。 */
+  async findBySession(sessionId) {
+    const [rows] = await this.pool.query(
+      'SELECT ctx_key, title, content, created_at, updated_at FROM session_context WHERE session_id = ? ORDER BY created_at, ctx_key',
+      [sessionId],
+    );
+    return rows.map((r) => ({
+      key: r.ctx_key, title: r.title, content: String(r.content), contentChars: String(r.content).length,
+      createdAt: r.created_at, updatedAt: r.updated_at,
+    }));
   }
 }
 
@@ -346,7 +554,7 @@ export function validateUpload(fileName, mime, size) {
  * OAF 对外面服务。
  */
 class OafServerService extends Service {
-  static inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments'];
+  static inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm'];
 
   constructor(ctx, config) {
     super(ctx, 'oafServer');
@@ -354,6 +562,8 @@ class OafServerService extends Service {
     this.pool = undefined;
     /** MySQL：会话-用户映射 / 确认上下文 / 调用记录 / 文件资产 */
     this.store = undefined;
+    /** 会话级上下文注入（CX 组） */
+    this.contextStore = undefined;
     /** Redis 连接与事件流存储（durable SSE 的回放源） */
     this.redis = undefined;
     this.eventStore = undefined;
@@ -362,6 +572,10 @@ class OafServerService extends Service {
     this.lease = new TurnLeaseStore();
     this.stops = new TurnStopStore();
     this.runtimes = new Map();
+    /** 已投影、正在二次派发的请求对象（llm/stream 重入放行标记） */
+    this.projectedRequests = new WeakSet();
+    /** 记忆抽取的会话级节流（AF AGENT_MEMORY_FLUSH_THROTTLE_MINUTES） */
+    this.memoryThrottle = new MemoryFlushThrottle();
     /** HITL 挂起：callId → { resolve(decision), sessionId }。 */
     this.askPending = new Map();
     /** file_ready 待_flush 队列：sessionId → asset[]。 */
@@ -403,9 +617,11 @@ class OafServerService extends Service {
     await migrate(this.pool, MIGRATIONS, 'oaf_schema_version_oaf_server');
     this.store = new SessionStore(this.pool);
     this.intent = new TurnIntentStore(this.pool);
+    this.contextStore = new SessionContextStore(this.pool);
     await this.initEventStore();
     this.installListeners();
     this.installHitlBridge();
+    this.installDirectReturn();
     if (this.config.turnStopEnabled) this.installStopWatcher();
     // 裸名别名（AF 契约名）：MCP client 工具注册完成后兜底执行
     try {
@@ -414,6 +630,13 @@ class OafServerService extends Service {
     } catch (err) { console.error('[oaf-server] 裸名别名注册失败:', err); }
     // S5：sessionId → userId 解析器（别名直调 userHeaders 注入用）
     this.ctx.oafLoader.userIdResolver = (sessionId) => this.runtimes.get(String(sessionId))?.userId ?? null;
+    // AF 工具门面：包内技能目录（load_skill_through_path）与交付物登记的用户解析
+    const loader = this.ctx.oafLoader;
+    if (loader?.config?.configDir) this.ctx.oafTools.skillsRoot = path.join(loader.config.configDir, 'skills');
+    // 会话记忆目录的 agent 段（AF RemoteFilesystem 命名空间首段）
+    if (this.ctx.oafTools) this.ctx.oafTools.memoryAgentName = this.loaderAgentName();
+    if (!this.memoryEnabled()) console.info('Memory fully disabled (agent.harness.memory-enabled=false)');
+    this.ctx.oafTools.sessionUserOf = (sessionId) => this.runtimes.get(String(sessionId))?.userId ?? null;
     this.mountRoutes(this.ctx.webServer);
   }
 
@@ -481,11 +704,38 @@ class OafServerService extends Service {
         stopRequested: false,
         turnState: undefined,
         lastAssistantText: '',
+        /** 会话工作区目录（agent cwd；系统提示词里的 workspace 与文件工具的相对路径根） */
+        workspace: '',
+        /** 会话内部 id（AF AgentStateStore ID 形态 gw-<12hex>，由会话键确定派生，只进系统提示词） */
+        threadId: `gw-${createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 12)}`,
+        /** 本轮会话级白名单（AF：随本条用户消息的 metadata，仅本轮生效）；null = 未传（全部可见） */
+        turnWhitelist: null,
+        turnSkills: null,
+        /** 会话上下文条目（每轮起始读出，注入系统提示词；CX 组） */
+        contextEntries: [],
+        /** 本轮模型调用序号（llm-calls 的 call-<ts>-<idx>） */
+        callIndex: 0,
+        /** 预置轮：本轮不打模型，waterfall 直接以该答案合成模型输出（AF PresetAnswer；只作用于发起它的那一轮） */
+        presetAnswer: null,
+        /** 标题模型调用中（并发首条消息去重） */
+        titleInFlight: false,
+        /** 记忆抽取的对话窗口（会话级累积；记忆关断时为 null；建运行时后赋值，见下） */
+        transcript: null,
         /** 本轮对话请求的对外前缀（X-Forwarded-Prefix）：file_ready 的 download_url 据此加前缀 */
         externalPrefix: null,
+        /** 本会话的直返留痕：callId → { blocks, lastCallId }（每轮起始从 direct_return 表读出；模型侧回喂与 history 共用） */
+        directReturns: new Map(),
         writers: new Set(),
         writeChain: undefined,
       };
+      // 记忆窗口与直返留痕共用同一张映射：直返那笔结果在抽取窗口里是占位文案 + 一条助手收尾消息
+      rt.transcript = this.memoryEnabled()
+        ? createTranscript({
+          // 阶段标签只上屏不进记忆（AF StageProgressMiddleware 对助手文本的清洗）
+          cleanAssistantText: this.stageProgressEnabled() ? (text) => parseStageContent(text).cleanText : null,
+          directReturns: rt.directReturns,
+        })
+        : null;
       this.runtimes.set(sessionId, rt);
     }
     return rt;
@@ -502,23 +752,396 @@ class OafServerService extends Service {
       this.ctx.on('agent/error', ({ agent, error }) => {
         this.onAgentError(String(agent.id), error).catch((err) => console.error('[oaf-server] agent/error:', err));
       }),
-      // 会话标题（dsh session-title 服务产出）→ session_user.title（手动命名 sticky）
-      this.ctx.on('session/title', (session, data) => this.onSessionTitle(String(session?.header?.id ?? ''), data)),
       // 交付物就绪 → file_ready 帧（在 present_* 工具 post-execute 后 flush，保证帧序在结果之后）
       this.ctx.on('oaf/file-ready', ({ sessionId, asset }) => {
         const q = this.fileReadyQueue.get(sessionId) ?? [];
         q.push(asset);
         this.fileReadyQueue.set(sessionId, q);
       }),
+      // 模型侧 wire 门面：agent 回路的请求改写成 AF 形状（系统提示词 / 工具可见集 / 运行时快照剔除）+ llm-calls 记录
+      this.ctx.on('llm/stream', (options, next) => this.onLlmStream(options, next)),
+      // AF 主对话调用的采样参数（temperature / max_tokens）作为回路请求头提案下发
+      this.ctx.on('agent/request', async (_payload, next) => ({ ...await next(), ...AF_SAMPLING })),
       this.ctx.on('tools/post-execute', async (exec, result, next) => {
-        const out = await next();
+        const decision = await next();
+        // 模型点到不存在的工具：dsh 的 UNKNOWN_TOOL 文案换成 AF 口径（`Error: Tool not found: <name>`）
+        if (result?.isError && result.error?.info?.code === 'UNKNOWN_TOOL' && decision?.kind === 'accept' && decision.content === undefined) {
+          return { ...decision, content: [{ type: 'text', text: `Error: Tool not found: ${exec.name}` }] };
+        }
         if (exec?.agent && ['present_file', 'present_url'].includes(exec.name)) {
           this.flushFileReady(String(exec.agent.id)).catch((err) => console.error('[oaf-server] file_ready:', err));
         }
-        return out;
+        return decision;
       }),
     ];
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
+    // 工具执行防线（AF ToolFilterMiddleware.onActing）：白名单外的业务工具不执行，合成 DENIED 结果回模型；
+    // dsh 原生工具 / 裸名别名不在 AF 的模型可见集里，被模型点到时按 AF 的未知工具口径回错
+    const liftGuard = this.ctx.tools.guard((exec) => this.toolGuard(exec));
+    this.ctx.effect(() => () => liftGuard());
+  }
+
+  /** mcp__{server}__{tool} → { server, raw }。 */
+  splitMcpName(name) {
+    const rest = String(name).startsWith('mcp__') ? String(name).slice(5) : '';
+    const idx = rest.indexOf('__');
+    return idx > 0 ? { server: rest.slice(0, idx), raw: rest.slice(idx + 2) } : null;
+  }
+
+  /** 不对模型暴露的 MCP 工具（AF McpToolRegistrar：ui.app_only 声明的 + ActiveMCP.json enabled=false 的）。 */
+  hiddenToolNames() {
+    const hidden = new Set();
+    for (const name of this.registryToolNames()) {
+      const parts = this.splitMcpName(name);
+      const meta = parts ? this.ctx.oafLoader?.mcpMeta?.get(parts.server) : null;
+      if (parts && isMcpToolHidden(meta, parts.raw)) hidden.add(name);
+    }
+    return hidden;
+  }
+
+  /** 结果直返工具的全名集合（AF config.yaml `direct_return.tools` 按远端裸名声明 → mcp__{server}__{tool}）。 */
+  directReturnTools() {
+    const names = new Set();
+    for (const [server, meta] of this.ctx.oafLoader?.mcpMeta ?? []) {
+      for (const raw of meta?.directReturn ?? []) names.add(`mcp__${server}__${raw}`);
+    }
+    return names;
+  }
+
+  /**
+   * 给一轮的序列化状态机装配直返上下文：直返工具集（TOOL_CALL_START 带 directReturn）、本步调用集与
+   * 整批判定（SDK 的短路条件：本步所有工具调用都是直返工具且全部成功）。确认恢复段沿用挂起前的
+   * 调用集与判定——同一步的其余调用在挂起前可能已经出了结果。
+   */
+  armDirectReturn(s, prev = null) {
+    s.directTools = this.directReturnTools();
+    s.stepCallIds = prev?.stepCallIds ?? [];
+    s.batch = prev?.batch ?? { nonDirect: false, failure: false, ok: new Set() };
+  }
+
+  /** 新的一步（助手消息带工具调用）：登记本步调用集、重置整批判定。 */
+  beginDirectStep(s, event) {
+    if (!s) return;
+    const blocks = event.data?.message?.content;
+    s.stepCallIds = (Array.isArray(blocks) ? blocks : []).filter((b) => b?.type === 'tool-call').map((b) => String(b.id));
+    s.batch = { nonDirect: false, failure: false, ok: new Set() };
+  }
+
+  /**
+   * 工具结果出口（tools/execute waterfall）。
+   * - 原始 MCP 块登记进序列化状态：TOOL_RESULT_* 帧逐块下发（多 text 块分开、图片带 base64）；
+   * - 直返工具（AF DirectReturnMcpTool）：失败原样放行；空内容（无非空文本、无非文本块）归一成 ERROR
+   *   回模型；本步调用全是直返工具且全部成功时结论本轮（exec.concludeTurn），结果原文即最终答案。
+   * 白名单拦截 / 审批拒绝 / 挂起的调用不会走到这里，自然不满足「整批成功」。
+   * 结论之后返回的必须是**非规范**结果对象（浅拷贝）：dsh 只在重新规范化时才读取 concludeTurn 标记。
+   */
+  applyDirectReturn(rt, s, exec, result) {
+    const name = String(exec.name ?? '');
+    const callId = String(exec.callId ?? '');
+    const raw = !result?.isError && name.startsWith('mcp__') ? result.value?.content : undefined;
+    const batch = s.batch ?? (s.batch = { nonDirect: false, failure: false, ok: new Set() });
+    const isDirect = s.directTools.has(name);
+    // 空结果不登记原始块：归一后的错误文案 / 渲染块照常走结算事件
+    if (Array.isArray(raw) && raw.length > 0 && !(isDirect && !isPresentable(raw))) s.rawResults.set(callId, raw);
+    if (!isDirect) {
+      batch.nonDirect = true;
+      return result;
+    }
+    if (result?.isError) {
+      batch.failure = true;
+      return result;
+    }
+    if (!isPresentable(raw)) {
+      batch.failure = true;
+      const message = `MCP tool '${name}' is configured as direct_return but returned empty content; nothing was presented to the user`;
+      console.warn(`[MCP] direct_return tool '${name}' returned empty content, short-circuit skipped so the model handles it`);
+      return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true, error: { message } };
+    }
+    batch.ok.add(callId);
+    const ids = s.stepCallIds ?? [];
+    if (ids.length === 0 || ids.some((id) => !batch.ok.has(id))) return result;
+    // 整批直返成功：原文块按模型序拼成直返收尾内容，本轮到此为止
+    exec.concludeTurn();
+    const blocks = ids.flatMap((id) => s.rawResults.get(id) ?? []);
+    s.directReturn = { callIds: [...ids], blocks, signaled: false };
+    this.recordDirectReturn(rt, ids, blocks);
+    return { ...result };
+  }
+
+  /** 直返留痕登记：内存（本会话后续轮次的模型侧回喂与 history）+ 落表（重启后读取）。 */
+  recordDirectReturn(rt, callIds, blocks) {
+    const lastCallId = callIds.at(-1) ?? '';
+    const entry = { blocks, lastCallId };
+    const payload = JSON.stringify(blocks);
+    for (const callId of callIds) {
+      rt.directReturns.set(callId, entry);
+      this.pool.query(
+        `INSERT INTO direct_return (session_id, call_id, reply_id, last_call_id, blocks_json) VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE reply_id = VALUES(reply_id), last_call_id = VALUES(last_call_id), blocks_json = VALUES(blocks_json)`,
+        [rt.sessionId, callId, rt.turnId, lastCallId, payload],
+      ).catch((err) => console.error('[oaf-server] direct_return 落库失败:', err));
+    }
+  }
+
+  /** direct_return 表 → [callId, { blocks, lastCallId }]（损坏行按无直返处理）。 */
+  async loadDirectReturns(sessionId) {
+    const [rows] = await this.pool.query('SELECT call_id, last_call_id, blocks_json FROM direct_return WHERE session_id = ?', [sessionId]);
+    return rows.flatMap((r) => {
+      try {
+        return [[String(r.call_id), { blocks: JSON.parse(r.blocks_json ?? '[]'), lastCallId: String(r.last_call_id ?? '') }]];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /** 本会话的直返留痕：首次用到时从表里读出（此前落下的），之后本副本新产生的直返直接在内存里。 */
+  async directReturnsOf(rt) {
+    if (!rt.directReturnsLoaded) {
+      rt.directReturnsLoaded = true;
+      for (const [callId, entry] of await this.loadDirectReturns(rt.sessionId).catch(() => [])) {
+        if (!rt.directReturns.has(callId)) rt.directReturns.set(callId, entry);
+      }
+    }
+    return rt.directReturns;
+  }
+
+  /**
+   * 执行开始（tools/execute 入口，审批与白名单都已放行）：AF 在一批调用的执行起点一起发出各调用的
+   * TOOL_RESULT_START（并行批次里两个 START 并列在前，其后才是各自的结果增量）。审批挂起中的调用
+   * 不在此列——放行后真正开始执行时才发；白名单拦截的调用不经过这里，其 START 由结算事件兜底。
+   */
+  emitResultStarts(rt, s, exec) {
+    const self = String(exec.callId ?? '');
+    const ids = (s.stepCallIds ?? []).filter((id) => id === self || !this.isAskTool(s.toolNames.get(id) ?? ''));
+    const frames = ids.flatMap((id) => resultStartFrame(s, id));
+    if (frames.length) this.emitFrames(rt, frames).catch((err) => console.error('[oaf-server] TOOL_RESULT_START 落库失败:', err));
+  }
+
+  /** 工具结果出口的直返桥（tools/execute around 包装）：执行起点发 TOOL_RESULT_START，出口做直返判定。 */
+  installDirectReturn() {
+    const disposer = this.ctx.on('tools/execute', async (exec, next) => {
+      const rt = this.runtimes.get(String(exec.agent?.id ?? ''));
+      const s = rt?.turnOpen ? rt.turnState : null;
+      if (s && rt.turnState === s) this.emitResultStarts(rt, s, exec);
+      const result = await next(exec);
+      if (!s || rt.turnState !== s) return result;
+      return this.applyDirectReturn(rt, s, exec, result);
+    });
+    this.ctx.effect(() => () => disposer());
+  }
+
+  /** 阶段进度开关（AF agent.stage-progress.enabled）：关断时提示词不带播报规范、不出进度帧、history 不解析。 */
+  stageProgressEnabled() {
+    return !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_STAGE_PROGRESS_ENABLED ?? 'true').trim().toLowerCase());
+  }
+
+  /** 内置工具的装配可见性：记忆关断（AGENT_MEMORY_ENABLED=false）时 memory_* 不注册、不出提示词分段。 */
+  memoryEnabled() {
+    return !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_MEMORY_ENABLED ?? 'true').trim().toLowerCase());
+  }
+
+  toolGuard(exec) {
+    const rt = this.runtimes.get(String(exec.agent?.id ?? ''));
+    if (!rt) return undefined;
+    const name = String(exec.name ?? '');
+    if (isBusinessTool(name) && rt.turnWhitelist && !rt.turnWhitelist.has(name)) {
+      rt.turnState?.deniedCalls.add(String(exec.callId));
+      return `tool '${name}' is not in this turn's allowed tools list; the call was not executed.`;
+    }
+    // AF 里没注册的工具（app_only / ActiveMCP 关闭 / dsh 原生工具 / 裸名别名）：被模型点到时按未知工具回错
+    if (this.hiddenToolNames().has(name)) return `Tool not found: ${name}`;
+    if (!name.startsWith('mcp__') && !AF_TOOL_SCHEMAS[name]) return `Tool not found: ${name}`;
+    return undefined;
+  }
+
+  /**
+   * 模型侧 wire 门面（llm/stream waterfall）。只接管对外对话 turn 的 agent 回路请求（按 sessionId 找得到
+   * 运行中的 turn）；标题 / 记忆抽取等一次性调用与子 agent 的请求原样放行。
+   */
+  onLlmStream(options, next) {
+    const rt = options?.sessionId ? this.runtimes.get(String(options.sessionId)) : undefined;
+    if (!rt || !rt.turnOpen || this.projectedRequests.has(options)) return next(options);
+    const tools = visibleToolSchemas(options.tools ?? [], {
+      whitelist: rt.turnWhitelist,
+      hidden: this.hiddenToolNames(),
+      builtInVisible: (name) => this.memoryEnabled() || !name.startsWith('memory_'),
+    });
+    const projected = projectRequest(options, {
+      systemText: this.systemPromptFor(rt, tools),
+      tools,
+      // 历史助手文本里的 <stage>/<summary> 不回喂模型（AF StageProgressMiddleware）
+      cleanAssistantText: this.stageProgressEnabled() ? (text) => parseStageContent(text).cleanText : null,
+      names: { user: rt.userId, assistant: this.loaderAgentName() },
+      // 直返之后的历史：那笔工具结果换成占位文案，原文作为一条助手消息跟在后面（SDK returnDirect）
+      directReturns: rt.directReturns,
+    });
+    if (rt.presetAnswer != null) {
+      // 预置轮：不触达模型，直接以给定答案合成一次模型输出（服务端调用记录标注为预置模型）
+      const answer = rt.presetAnswer;
+      rt.presetAnswer = null;
+      // 预置轮不触达模型，但 llm-calls 照记一条（AF 同款：模型名 preset-answer、零用量）
+      this.recordLlmCall(rt, projected, {
+        model: 'preset-answer', usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 }, durationMs: 0, preset: true,
+      });
+      return presetAnswerStream(answer);
+    }
+    return this.dispatchProjected(options, projected, this.recordLlmCall(rt, projected));
+  }
+
+  /**
+   * 投影后的请求二次派发。dsh 的 llm/stream waterfall 内层闭包只认入口处的原 options——中间件经
+   * next(projected) 往下传的改写到不了适配器；所以按公开的 prepareCall 取同一适配器注册的流入口，
+   * 用投影请求再走一遍 waterfall（projectedRequests 标记让本门面在第二遍放行）。
+   */
+  dispatchProjected(options, projected, record) {
+    const config = {};
+    for (const key of ['provider', 'model', 'reasoningEffort', 'temperature', 'maxTokens', 'stop']) {
+      if (options[key] !== undefined) config[key] = options[key];
+    }
+    return (async function* () {
+      const prepared = await this.ctx.llm.prepareCall(config, options.signal);
+      this.projectedRequests.add(projected);
+      try {
+        yield* observeStream(prepared.stream(projected), record);
+      } finally {
+        this.projectedRequests.delete(projected);
+      }
+    }).call(this);
+  }
+
+  /** 本轮模型可见的系统提示词（AF 装配口径，见 af-prompt.js）。 */
+  systemPromptFor(rt, tools) {
+    const loader = this.ctx.oafLoader;
+    const fm = loader?.frontmatter ?? {};
+    const config = fm.config ?? {};
+    return buildSystemPrompt({
+      systemPrompt: loader?.promptText ?? '',
+      agentName: this.loaderAgentName(),
+      description: String(fm.description ?? ''),
+      model: { provider: String(fm.model?.provider ?? 'openai'), name: String(fm.model?.name ?? '') },
+      runtimeConfig: { temperature: config.temperature ?? 0.7, maxTokens: config.max_tokens ?? 4096 },
+      workspace: rt.workspace,
+      threadId: rt.threadId,
+      skills: rt.turnSkills,
+      contextEntries: rt.contextEntries,
+      stageEnabled: tools.length > 0 && this.stageProgressEnabled(),
+    });
+  }
+
+  /**
+   * llm-calls 事件化记录（AF LlmLoggingMiddleware）：call_id = call-<毫秒>-<本轮序号>；request 收模型实际
+   * 看到的 tools 名集与消息投影（角色大写、只留文本；SYSTEM 在阶段规范前少一个换行，见 loggedSystemText）。
+   * 返回的 complete 在流结束时补 usage 与耗时。
+   */
+  recordLlmCall(rt, options, { model = options.model, usage = null, durationMs = 0, preset = false } = {}) {
+    const timestamp = Date.now();
+    const callId = `call-${timestamp}-${rt.callIndex++}`;
+    const systemText = preset ? presetLoggedSystemText : loggedSystemText;
+    const request = {
+      model,
+      tools: (options.tools ?? []).map((t) => t.name),
+      messages: simpleMessages(options.messages).map((m) => (m.role === 'SYSTEM' ? { ...m, content: systemText(m.content) } : m)),
+    };
+    const response = usage ? { duration_ms: durationMs, usage } : null;
+    rt.llmCallIds = [...(rt.llmCallIds ?? []), callId];
+    this.pool.query(
+      'INSERT INTO llm_call (session_id, call_id, model, request_json, response_json, created_ms) VALUES (?, ?, ?, ?, ?, ?)',
+      [rt.sessionId, callId, model, JSON.stringify(request), response ? JSON.stringify(response) : null, timestamp],
+    ).catch((err) => console.warn('[oaf-server] llm_call insert failed:', err?.message ?? err));
+    return {
+      complete: (tokenUsage, ms) => {
+        const u = frameUsage(tokenUsage ?? {});
+        this.pool.query('UPDATE llm_call SET response_json = ? WHERE session_id = ? AND call_id = ?',
+          [JSON.stringify({ duration_ms: Math.max(0, ms), usage: { input_tokens: u.inputTokens, output_tokens: u.outputTokens, total_tokens: u.totalTokens } }),
+            rt.sessionId, callId])
+          .catch((err) => console.warn('[oaf-server] llm_call update failed:', err?.message ?? err));
+      },
+    };
+  }
+
+  /** 会话上下文条目（AF SessionContextStore.findBySession；按创建序）。 */
+  async contextEntriesOf(sessionId) {
+    const [rows] = await this.pool.query(
+      'SELECT ctx_key, title, content FROM session_context WHERE session_id = ? ORDER BY created_at, ctx_key',
+      [sessionId],
+    );
+    return rows.map((r) => ({ key: r.ctx_key, title: r.title, content: r.content }));
+  }
+
+  /** 每轮起始准备：会话级白名单收敛 + 上下文条目读出（系统提示词在每次模型请求时按此装配）。 */
+  async prepareTurnContext(rt, { tools = null, skills = null } = {}) {
+    const loader = this.ctx.oafLoader;
+    const business = this.registryToolNames().filter(isBusinessTool);
+    rt.turnWhitelist = resolveToolWhitelist(tools, business);
+    const all = (loader?.skills ?? []).filter((skill) => skill?.enabled !== false);
+    if (skills == null) {
+      rt.turnSkills = all;
+    } else {
+      // AF SkillFilter.only：按名字白名单收敛；未知名自然匹配不到（忽略）；显式 [] = 无技能
+      const names = new Set((Array.isArray(skills) ? skills : String(skills).split(',')).map((n) => String(n ?? '').trim()).filter(Boolean));
+      rt.turnSkills = all.filter((skill) => names.has(skill.name));
+    }
+    rt.callIndex = 0;
+    rt.llmCallIds = [];
+    rt.contextEntries = await this.contextEntriesOf(rt.sessionId).catch((err) => {
+      console.warn('[oaf-server] session context load failed:', err?.message ?? err);
+      return [];
+    });
+  }
+
+  // ── 会话标题（AF SessionTitleService）：首条用户消息后异步调标题模型，失败/空结果回退首条消息截断 ──
+
+  async generateTitle(sessionId, message, userId) {
+    if (!sessionId || isJavaBlank(message)) return;
+    const row = await this.store.getSessionUser(sessionId).catch(() => undefined);
+    // 已有标题 → 非首条消息，跳过（手工标题因此不被覆盖）
+    if (row?.title) return;
+    const rt = this.runtimeOf(sessionId);
+    if (rt.titleInFlight) return;
+    rt.titleInFlight = true;
+    try {
+      let title = '';
+      try {
+        title = await this.callTitleModel(String(message).slice(0, TITLE_MAX_INPUT_LEN));
+      } catch (err) {
+        console.warn(`[title] LLM call failed (sid=${sessionId}): ${err?.message ?? err}`);
+      }
+      if (!title) title = fallbackTitle(message);
+      // 期间被手工命名：手工标题优先
+      if (title && !(await this.store.getSessionUser(sessionId).catch(() => undefined))?.title) {
+        await this.store.renameSession(sessionId, title.slice(0, 255), 'auto');
+      }
+      console.info(`[title] sid=${sessionId}, userId=${userId}: ${title}`);
+    } finally {
+      rt.titleInFlight = false;
+    }
+  }
+
+  /**
+   * 一次性辅助模型调用（标题生成 / 记忆抽取）：系统提示词 + 单条用户消息，采样 0.3，收齐纯文本。
+   * 不带 sessionId——不进对话 turn 的 wire 门面，原样直达适配器（AF 的 aux 调用形态）。
+   */
+  async callAuxModel(system, input, { temperature = 0.3, maxTokens, timeoutMs }) {
+    const options = {
+      provider: this.config.systemProvider || 'oaf-system',
+      model: this.config.systemModel || process.env.LLM_MODEL_ID,
+      system,
+      messages: [createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } })],
+      temperature,
+      maxTokens,
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+    let text = '';
+    for await (const chunk of this.ctx.llm.stream(options)) {
+      if (chunk?.type === 'text-delta') text += chunk.text;
+    }
+    return text;
+  }
+
+  async callTitleModel(input) {
+    const text = await this.callAuxModel(TITLE_SYSTEM_PROMPT, input, { maxTokens: TITLE_MAX_OUTPUT_TOKENS, timeoutMs: TITLE_CALL_TIMEOUT_MS });
+    return sanitizeTitle(text);
   }
 
   /** 停止监视（AF TurnStopWatcher 的属主副本轮询）：运行中的 turn 命中停止行 → SDK 按会话 interrupt。 */
@@ -528,6 +1151,8 @@ class OafServerService extends Service {
         if (!rt.turnOpen || rt.asking || !rt.turnId) continue;
         if (this.stops.find(rt.sessionId) !== rt.turnId) continue;
         rt.stopRequested = true;
+    // 被用户停止的 turn 收尾不发兜底小结（AF StageProgressTracker.stopped）
+    if (rt.turnState) rt.turnState.stopped = true;
         try {
           rt.agent?.cancel({ kind: 'user' }, { keepInbox: true });
         } catch (err) {
@@ -549,15 +1174,6 @@ class OafServerService extends Service {
     // 经代理访问时 download_url 加对外前缀；直连（无代理头）保持服务根相对路径（契约不变）
     const prefix = rt.externalPrefix ?? '';
     await this.emitFrames(rt, q.map((asset) => ({ type: 'file_ready', ...asset, download_url: `${prefix}${asset.download_url}` })));
-  }
-
-  async onSessionTitle(sessionId, data) {
-    if (!sessionId) return;
-    const rt = this.runtimes.get(sessionId);
-    if (rt?.manualTitle) return;
-    const title = String(data?.title ?? '').trim();
-    if (!title) return;
-    await this.store.renameSession(sessionId, title.slice(0, 255), 'auto').catch(() => {});
   }
 
   /**
@@ -582,6 +1198,9 @@ class OafServerService extends Service {
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     this.trace('event', sessionId, `${event.type} turn=${event.data?.turn ?? ''}`);
+    rt.transcript?.push(event);
+    // 助手消息先于工具派发落日志：本步的调用集在这里登记，直返的整批判定据此进行
+    if (event.type === 'assistant/message') this.beginDirectStep(rt.turnState, event);
     const s = rt.turnState;
     if (s && rt.turnOpen) {
       const frames = settledEventFrames(s, event);
@@ -609,22 +1228,8 @@ class OafServerService extends Service {
     if (event.type === 'assistant/message') {
       const text = textOfBlocks(event.data?.message?.content);
       if (text) rt.lastAssistantText = text;
-      this.recordLlmCall(rt, event);
     }
     if (event.type === 'turn/end' && rt.turnOpen) await this.endTurn(rt);
-  }
-
-  /** llm-calls 事件化记录（A5：call_id 带 call- 前缀、timestamp 毫秒、USER 大写、usage 三键）。 */
-  recordLlmCall(rt, event) {
-    // usage 与帧面同口径（全量，含缓存命中；见 frames.js frameUsage）
-    const u = frameUsage(event.data?.usage ?? {});
-    return this.pool.query(
-      'INSERT INTO llm_call (session_id, call_id, model, request_json, response_json, created_ms) VALUES (?, ?, ?, ?, ?, ?)',
-      [rt.sessionId, `call-${randomUUID()}`, String(event.data?.message?.source?.provider ?? ''),
-        JSON.stringify({ messages: (rt.userMsgBuffer ?? []).map((c) => ({ role: 'USER', content: c })) }),
-        JSON.stringify({ usage: { input_tokens: u.inputTokens, output_tokens: u.outputTokens, total_tokens: u.totalTokens } }),
-        Number(event.time ?? Date.now())],
-    ).catch(() => {});
   }
 
   /**
@@ -649,32 +1254,46 @@ class OafServerService extends Service {
       w.end();
       rt.writers.delete(w);
     }
-    // 标题兜底：dsh session-title 未产出时用首轮助手回复（去尾标点，AF 同款语义）
-    if (!rt.manualTitle) await this.ensureAutoTitle(rt);
+    this.scheduleMemoryFlush(rt);
   }
 
-  async ensureAutoTitle(rt) {
-    const row = await this.store.getSessionUser(rt.sessionId).catch(() => undefined);
-    if (!row || row.title) return;
-    const raw = (rt.lastAssistantText || '').trim();
-    if (!raw) return;
-    const title = raw.replace(/[。！？.!?\s]+$/g, '').slice(0, 60);
-    if (title) await this.store.renameSession(rt.sessionId, title, 'auto').catch(() => {});
+  /**
+   * turn 收尾后的记忆抽取（SDK MemoryFlushMiddleware + FlushTrigger.throttled）：会话级节流，到点才发；
+   * 后台异步执行，不占 turn 的任何时序（放锁、关流都已在它之前完成）。
+   */
+  scheduleMemoryFlush(rt) {
+    const items = rt.transcript?.items ?? [];
+    if (items.length === 0) return;
+    if (!this.memoryThrottle.tryClaim(rt.sessionId)) return;
+    const snapshot = { sessionId: rt.sessionId, items: [...items] };
+    // 下一个宏任务再跑：让 turn 的收尾（意图清理、放锁、关流）先落地
+    setImmediate(() => {
+      this.runMemoryFlush(snapshot).catch((err) => console.warn(`[oaf-server] Memory flush failed: sid=${snapshot.sessionId}: ${err?.message ?? err}`));
+    });
+  }
+
+  /** 抽取一次：读该会话的 MEMORY.md 与当天流水作「已覆盖」上下文 → 模型调用 → 非 NO_REPLY 则追加写当天流水。 */
+  async runMemoryFlush({ sessionId, items }) {
+    const memoryDir = this.ctx.oafTools?.memoryDirOfSession?.(sessionId);
+    if (!memoryDir) return;
+    const conversation = serializeConversation(items);
+    if (conversation.trim() === '') return;
+    const input = buildFlushInput({
+      memoryMd: readTextOrNull(path.join(memoryDir, 'MEMORY.md')),
+      ledger: readTextOrNull(ledgerPath(memoryDir)),
+      conversation,
+    });
+    const text = await this.callAuxModel(DEFAULT_FLUSH_PROMPT, input, { ...AF_SAMPLING, timeoutMs: FLUSH_CALL_TIMEOUT_MS });
+    if (isNoReply(text)) {
+      this.trace('memory', sessionId, 'No memories to flush');
+      return;
+    }
+    const file = appendLedger(memoryDir, text);
+    this.trace('memory', sessionId, `flushed ${text.length} chars → ${file}`);
   }
 
   loaderAgentName() {
     return this.ctx.oafLoader?.agentName || this.config.agentName;
-  }
-
-  /** 摘要文案里的工具名（mcp__{server}__tool → 裸名；AF TurnToolSummaryTracker 的 displayNameFor）。 */
-  summaryToolName() {
-    return (name) => {
-      for (const server of this.ctx.oafLoader?.mcpServers ?? []) {
-        const prefix = `mcp__${server}__`;
-        if (String(name).startsWith(prefix)) return String(name).slice(prefix.length);
-      }
-      return String(name);
-    };
   }
 
   async onLiveFrame(sessionId, frame) {
@@ -762,10 +1381,15 @@ class OafServerService extends Service {
   }
 
   /**
-   * 起一轮 turn（chat / A2A 共用）：意图登记 → 抢租约 → ASKING 预检 → 建序列化状态机 → followup。
+   * 起一轮 turn（chat / A2A 共用）：意图登记 → 抢租约 → ASKING 预检 → 会话级白名单与上下文准备 →
+   * 建序列化状态机 → followup。
+   * @param {object} p
+   * @param {string[]|null} [p.tools] 本轮可用工具名单（AF：随用户消息的 metadata，仅本轮生效；null = 全部）
+   * @param {string[]|null} [p.skills] 本轮可用技能名单（null = 全部；[] = 无技能）
+   * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null }) {
+  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, tools = null, skills = null, preset = null }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.externalPrefix = externalPrefix;
@@ -792,26 +1416,28 @@ class OafServerService extends Service {
     rt.leaseToken = token;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
-    rt.turnState = createTurnSerializer({
-      sessionId,
-      turnId: replyId,
-      createdAtMs: Date.now(),
-      summaryToolName: this.summaryToolName(),
-    });
+    rt.turnState = createTurnSerializer({ sessionId, turnId: replyId, createdAtMs: Date.now() });
+    rt.turnState.stageEnabled = this.stageProgressEnabled();
+    this.armDirectReturn(rt.turnState);
     if (writer) rt.writers.add(writer);
     rt.turnOpen = true;
     try {
       await this.store.upsertSessionUser(sessionId, userId);
+      await this.directReturnsOf(rt);
       // beginTurn：seq 计数器从流顶端播种（必须在拿到租约之后）
       await this.eventStore.seedSeq(sessionId);
+      rt.workspace = await this.workspaceFor(sessionId);
+      await this.prepareTurnContext(rt, { tools, skills });
+      rt.presetAnswer = preset ? String(preset.answer) : null;
       const agent = await this.attachAgent(rt);
-      // fileIds 注入（F1/F2）：图片 → attachment ImageBlock 内联；文档 → 工作区 uploads/ 物化
-      const { injected, imageContent } = await this.materializeFiles(sessionId, userId, fileIds, await this.workspaceFor(sessionId));
-      const mentions = injected.length ? `\n\n[已注入工作区文件: ${injected.join(', ')}]` : '';
-      agent.followup(createUserMessage({
-        content: [{ type: 'text', text: text + mentions }, ...imageContent],
-        source: { kind: 'user' },
-      }));
+      // 用户消息的 content 块（AF UploadWorkspaceInjector.buildContentBlocks）：
+      // [提问文本] + [图片 ImageBlock 内联（F2）] + [工作区路径提示块（文档物化到 uploads/，F1）]
+      const { injected, imageContent } = await this.materializeFiles(sessionId, userId, fileIds, rt.workspace);
+      const content = [];
+      if (!isJavaBlank(text)) content.push({ type: 'text', text });
+      content.push(...imageContent);
+      if (injected.length) content.push({ type: 'text', text: uploadHint(injected) });
+      agent.followup(createUserMessage({ content, source: { kind: 'user' } }));
       return { ok: true, rt };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -843,6 +1469,9 @@ class OafServerService extends Service {
       : await this.ctx.agents.create({ sessionId: rt.sessionId, meta: { cwd }, agentOptions });
     rt.handle = handle;
     rt.agent = handle.agent;
+    // AF 门面里与 dsh 原生重名的工具（web_fetch / web_search）在全局层不能重复登记：按 agent 作用域登记
+    // （scoped 工具遮蔽同名全局工具），随 agent 释放
+    rt.scopedToolDisposers = (this.ctx.oafTools?.afScopedTools ?? []).map((tool) => rt.agent.ctx.tools.register(tool));
     return rt.agent;
   }
 
@@ -858,18 +1487,22 @@ class OafServerService extends Service {
 
   // ── HITL 桥（C6，H1-H6）：pre-execute ask → approval/request 挂起 → /confirm 恢复 ──
 
+  /** 审批规则（AF permission.ask）：注册名精确匹配，或 MCP 工具按远端裸名匹配。 */
+  isAskTool(name) {
+    const loader = this.ctx.oafLoader;
+    const ask = loader?.permission?.ask;
+    if (!ask) return false;
+    if (ask.has(name)) return true;
+    for (const serverName of loader.mcpServers ?? []) {
+      const prefix = `mcp__${serverName}__`;
+      if (name.startsWith(prefix) && ask.has(name.slice(prefix.length))) return true;
+    }
+    return false;
+  }
+
   installHitlBridge() {
     const loader = () => this.ctx.oafLoader;
-    const isAskTool = (name) => {
-      const l = loader();
-      if (!l) return false;
-      if (l.permission.ask.has(name)) return true;
-      for (const serverName of l.mcpServers) {
-        const prefix = `mcp__${serverName}__`;
-        if (name.startsWith(prefix) && l.permission.ask.has(name.slice(prefix.length))) return true;
-      }
-      return false;
-    };
+    const isAskTool = (name) => this.isAskTool(name);
     const disposers = [
       // ask 规则：变更类工具经审批接缝（approval/request）挂起
       this.ctx.on('tools/pre-execute', async (exec, next) => {
@@ -890,15 +1523,19 @@ class OafServerService extends Service {
         const replyId = rt.turnId;
         // input 取本轮已登记的 tool/call 参数（前端确认卡重建用）
         const input = this.toolInputOf(rt, callId);
+        // content = 模型给出的原始参数串（AF ConfirmContext 同存 input 与 content：确认卡回填用原文）
+        const content = rt.turnState?.toolArgs?.get(callId) ?? '';
         // confirm_context 落库（AF CAS：session 唯一挂起行）
         await this.pool.query(
           `INSERT INTO confirm_context (session_id, tool_calls_json, reply_id)
            VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE tool_calls_json = VALUES(tool_calls_json), reply_id = VALUES(reply_id), consumed = 0, decision = ''`,
-          [sessionId, JSON.stringify([{ tool_call_id: callId, name: toolName, input }]), replyId],
+          [sessionId, JSON.stringify([{ tool_call_id: callId, name: toolName, input, content }]), replyId],
         ).catch(() => {});
         // 恢复段兜底摘要登记 + ASKING 态先置位（subscribe/状态面在此窗口可见挂起）
         rt.turnState.resumeSummaries.add(callId);
         rt.asking = true;
+        // 挂起段收尾不发兜底小结（AF StageProgressTracker.awaitingConfirm）
+        if (rt.turnState) rt.turnState.awaitingConfirm = true;
         // ask 段帧序（api-thread-spec/frame-mapping 契约 v2，4db16ba+）：
         // permission_ask → REQUEST_STOP → AGENT_RESULT → AGENT_END（挂起段以 AGENT_END 自然收尾）
         // AGENT_END 与正常收尾同款（AF 走同一个 agentEndPayload：带本段用量汇总与耗时）
@@ -953,12 +1590,7 @@ class OafServerService extends Service {
     rt.turnOpen = true;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
-    rt.turnState = createTurnSerializer({
-      sessionId,
-      turnId,
-      createdAtMs: Date.now(),
-      summaryToolName: this.summaryToolName(),
-    });
+    rt.turnState = createTurnSerializer({ sessionId, turnId, createdAtMs: Date.now() });
     // 恢复段沿用挂起前的调用台账：工具结果帧取名、兜底摘要去重、拒绝态都靠它
     if (prev) {
       Object.assign(rt.turnState, {
@@ -970,8 +1602,13 @@ class OafServerService extends Service {
         summarizedCalls: prev.summarizedCalls,
       });
     }
+    this.armDirectReturn(rt.turnState, prev);
     if (writer) rt.writers.add(writer);
     await this.eventStore.seedSeq(sessionId);
+    // 恢复轮沿用挂起前的会话级白名单（AF：确认恢复轮重读同一条带名单的用户消息）；上下文重读——挂起期间的注入要带上
+    rt.callIndex = 0;
+    rt.llmCallIds = [];
+    rt.contextEntries = await this.contextEntriesOf(sessionId).catch(() => []);
     await this.emitFrames(rt, [
       { type: 'AGENT_START', id: newEventId(), session_id: sessionId, created_at: Date.now(), replyId: rt.turnState.startReplyId, turnId },
       { type: 'USER_CONFIRM_RESULT', id: newEventId(), session_id: sessionId, confirmed: decision === 'approved', replyId: turnId, turnId },
@@ -1019,9 +1656,16 @@ class OafServerService extends Service {
 
   // ── history 构建（从 dsh 会话事件日志派生，设计 §4.3 事件溯源）──
 
+  /**
+   * GET /threads/{sid}/history 的消息视图：dsh 会话日志 → AF StateDataParser.toRoleContentList 的形状
+   * （纯函数 history-view.js）。直返留痕与挂起确认一并带上：直返那笔结果是占位文案 + 一条带
+   * generate_reason 的收尾消息，挂起中的调用记 asking。
+   */
   async buildHistory(sessionId) {
     let events = [];
     try {
+      // 先等本副本在途的后台写入落库：流刚收尾就来读时，会话日志的最后几条可能还在提交中
+      await this.ctx.sessionPersistence.settle?.(sessionId);
       const handle = await this.ctx.sessionPersistence.open(sessionId, 'read');
       try {
         const { events: evts } = await handle.read(0);
@@ -1032,66 +1676,31 @@ class OafServerService extends Service {
     } catch {
       events = [];
     }
-    const messages = [];
-    let pendingCalls = [];
-    const callResultIndex = new Map();
-    for (const event of events) {
-      const d = event.data ?? {};
-      if (event.type === 'user/message') {
-        const text = textOfBlocks(d.content);
-        // 过滤 dsh 合成的运行时上下文快照（非真实用户消息）
-        if (text.startsWith('Current runtime context') || text.includes('Current DSH file policy')) continue;
-        messages.push({ role: 'user', content: text });
-      } else if (event.type === 'tool/call') {
-        pendingCalls.push({ id: d.callId, name: d.name, argsRaw: String(d.arguments ?? '') });
-      } else if (event.type === 'tool/result') {
-        const callId = d.message?.toolCallId;
-        callResultIndex.set(callId, d);
-      } else if (event.type === 'assistant/message') {
-        const toolCalls = pendingCalls.map((c) => {
-          const r = callResultIndex.get(c.id);
-          let args = {};
-          try { args = JSON.parse(c.argsRaw || '{}'); } catch { /* 容错 */ }
-          const outputText = r ? textOfBlocks(r.message?.content) : '';
-          // 拒绝态：审批拒绝（dsh 文案 "the user rejected tool"）或运行时降级拒绝（"已拒绝"）
-          const denied = r?.message?.isError === true && (outputText.includes('the user rejected tool') || outputText.includes('已拒绝'));
-          return { id: c.id, name: c.name, arguments: args, state: r ? (denied ? 'denied' : (r.message?.isError ? 'error' : 'success')) : 'running', output: outputText };
-        });
-        pendingCalls = [];
-        messages.push({ role: 'agent', content: textOfBlocks(d.message?.content), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
-      }
-    }
-    if (pendingCalls.length) {
-      for (const c of pendingCalls) {
-        const r = callResultIndex.get(c.id);
-        let args = {};
-        try { args = JSON.parse(c.argsRaw || '{}'); } catch { /* 容错 */ }
-        const outputText = r ? textOfBlocks(r.message?.content) : '';
-        const denied = r?.isError && (outputText.includes('the user rejected tool') || outputText.includes('已拒绝'));
-        messages.push({
-          role: 'agent', content: '',
-          tool_calls: [{ id: c.id, name: c.name, arguments: args, state: r ? (denied ? 'denied' : (r.message?.isError ? 'error' : 'success')) : 'running', output: outputText }],
-        });
-      }
-    }
-    return messages;
+    const rt = this.runtimes.get(sessionId);
+    const [row, pending, directReturns] = await Promise.all([
+      this.store.getSessionUser(sessionId).catch(() => undefined),
+      this.pendingConfirmOf(sessionId).catch(() => null),
+      rt ? this.directReturnsOf(rt) : this.loadDirectReturns(sessionId).then((entries) => new Map(entries)).catch(() => new Map()),
+    ]);
+    return buildHistoryView(events, {
+      sessionId,
+      userName: row?.user_id ?? rt?.userId ?? '',
+      agentName: this.loaderAgentName(),
+      stageEnabled: this.stageProgressEnabled(),
+      directReturns,
+      askingCalls: new Set((pending?.tools ?? []).map((t) => t.tool_call_id)),
+    });
   }
 
+  /** 未消费的 confirm_context 行 → history / status 的 pendingConfirm（AF PendingConfirm 同形）。 */
   async pendingConfirmOf(sessionId) {
     const [rows] = await this.pool.query(
-      'SELECT tool_calls_json, reply_id, created_at, consumed, decision FROM confirm_context WHERE session_id = ?',
+      'SELECT tool_calls_json, reply_id, consumed FROM confirm_context WHERE session_id = ?',
       [sessionId],
     );
     const row = rows[0];
     if (!row || Number(row.consumed) === 1) return null;
-    let calls = [];
-    try { calls = JSON.parse(row.tool_calls_json ?? '[]'); } catch { /* 容错 */ }
-    return {
-      reply_id: row.reply_id ?? '',
-      tools: calls.map((c) => ({ tool_call_id: c.tool_call_id, name: c.name, input: c.input ?? {} })),
-      created_at: row.created_at,
-      source: 'agent_state',
-    };
+    return pendingConfirmView(row);
   }
 
   async filesOf(sessionId) {
@@ -1255,10 +1864,23 @@ class OafServerService extends Service {
     sendJson(res, 200, body);
   }
 
+  /** GET /system-prompt（AF InfoController）：system_prompt = 包提示词 + MCP 概览段；base_prompt = 包提示词。 */
   handleSystemPrompt(req, res) {
     const loader = this.ctx.oafLoader;
     const base = loader?.promptText ?? '';
-    sendJson(res, 200, { system_prompt: base, base_prompt: base });
+    sendJson(res, 200, { system_prompt: `${base}${mcpServersSection(this.mcpOverview())}`, base_prompt: base });
+  }
+
+  /** MCP 概览的输入：包清单声明序（缺省回落到目录序）× ActiveMCP.json 里启用的 selectedTools。 */
+  mcpOverview() {
+    const loader = this.ctx.oafLoader;
+    if (!loader) return [];
+    const declared = loader.declaredMcpServers();
+    const order = declared.length > 0 ? declared.map((ms) => ms.server) : [...(loader.mcpMeta?.keys() ?? [])];
+    return order.map((server) => {
+      const active = loader.mcpMeta?.get(server)?.activeMcp;
+      return { server, enabledTools: active ? [...active].filter(([, enabled]) => enabled).map(([name]) => name) : [] };
+    });
   }
 
   handleAgentCard(req, res) {
@@ -1333,28 +1955,26 @@ class OafServerService extends Service {
   }
 
   handleTools(req, res) {
-    const includeInternal = new URL(req.url, 'http://x').searchParams.get('includeInternal') === 'true';
-    const loader = this.ctx.oafLoader;
+    const url = new URL(req.url, 'http://x');
+    const includeInternal = url.searchParams.get('includeInternal') === 'true';
+    // ?tools= 白名单预览（裸名 / 全名），与 chat/A2A 的 tools 字段同一套归一
+    const toolsParam = url.searchParams.get('tools');
     const registryNames = this.registryToolNames();
-    const visible = loader?.mcpToolView(registryNames) ?? []; // appOnly 工具保留在 /tools 列表并携带标记（仅对 LLM 隐藏）
-    const declared = loader?.frontmatter?.tools ?? null;
-    const INTERNAL_TOOLS = ['echo', 'get_current_time', 'present_file', 'present_url'];
-    const internal = INTERNAL_TOOLS.filter((n) => registryNames.includes(n))
-      .map((n) => ({ name: n, category: 'internal', source: 'builtin', declared: Array.isArray(declared) ? declared.includes(n) : false }));
-    const body = {
-      tools: visible.map(({ qualifiedName, ...rest }) => rest),
-      totalCount: visible.length,
-      mcpCount: visible.filter((t) => !t.appOnly).length,
-      internalCount: includeInternal ? internal.length : 0,
-    };
-    if (includeInternal) {
-      body.tools = [...body.tools, ...internal];
-      body.internalCount = internal.length;
-      body.sdkInternal = registryNames
-        .filter((n) => !n.startsWith('mcp__') && !INTERNAL_TOOLS.includes(n))
-        .map((n) => ({ name: n, category: 'sdk', source: 'sdk' }));
-      body.sdkInternalCount = body.sdkInternal.length;
-    }
+    const schemas = new Map();
+    try {
+      for (const schema of this.ctx.tools.schemas() ?? []) schemas.set(schema.name, schema);
+    } catch { /* 注册表不可用时描述留空 */ }
+    const whitelist = toolsParam == null || toolsParam.trim() === '' ? null
+      : resolveToolWhitelist(toolsParam.split(',').map((t) => t.trim()).filter(Boolean), registryNames.filter(isBusinessTool));
+    const body = buildToolsView({
+      registryNames,
+      mcpServers: [...(this.ctx.oafLoader?.mcpMeta?.values() ?? [])],
+      mcpSchemaOf: (name) => schemas.get(name) ?? {},
+      internalTools: AF_CUSTOM_TOOL_NAMES.filter((n) => registryNames.includes(n)),
+      sdkVisible: (name) => registryNames.includes(name) && (this.memoryEnabled() || !name.startsWith('memory_')),
+      includeInternal,
+      whitelist,
+    });
     sendJson(res, 200, body);
   }
 
@@ -1369,9 +1989,15 @@ class OafServerService extends Service {
       const userId = isJavaBlank(rawUserId) ? '' : normalizeRequester(rawUserId);
       return sendJson(res, 200, await this.store.listSessions(userId));
     }
-    if (rest.length > 0) return sendNotFound(res, requestPath(req));
     const sessionId = pathSessionId(sidRaw);
     const method = req.method;
+    // 会话级上下文注入（AF SessionContextController）：PUT / GET / DELETE {key}
+    if (action === 'context' && rest.length === 1 && rest[0] !== '' && method === 'DELETE') {
+      return this.handleContextRemove(req, res, sessionId, decodeURIComponent(rest[0]));
+    }
+    if (rest.length > 0) return sendNotFound(res, requestPath(req));
+    if (action === 'context' && method === 'POST') return this.handleContextInject(req, res, sessionId);
+    if (action === 'context' && method === 'GET') return this.handleContextList(req, res, sessionId);
     if (action === 'subscribe' && method === 'GET') return this.handleSubscribe(req, res, sessionId);
     if (action === 'status' && method === 'GET') return this.handleStatus(req, res, sessionId);
     if (action === 'history' && method === 'GET') return this.handleHistory(req, res, sessionId);
@@ -1406,7 +2032,18 @@ class OafServerService extends Service {
 
     const message = typeof body.message === 'string' ? body.message : '';
     const fileIds = Array.isArray(body.fileIds) ? body.fileIds : [];
-    if (isJavaBlank(message) && fileIds.length === 0) {
+    // 预置轮（AF presetTurn）：question + answer 原样写入会话，不触达真实模型；与 message / fileIds 互斥
+    const presetTurn = body.presetTurn != null && typeof body.presetTurn === 'object' ? body.presetTurn : null;
+    if (presetTurn) {
+      if (isJavaBlank(presetTurn.question) || isJavaBlank(presetTurn.answer)) {
+        return this.chatError(res, sessionId, 'preset_turn_invalid: presetTurn.question and presetTurn.answer are required');
+      }
+      if (!isJavaBlank(message) || fileIds.length > 0) {
+        return this.chatError(res, sessionId, 'preset_turn_conflict: presetTurn cannot be combined with message or fileIds');
+      }
+    }
+    const text = presetTurn ? String(presetTurn.question) : message;
+    if (isJavaBlank(text) && fileIds.length === 0) {
       return this.chatError(res, sessionId, 'message or fileIds is required');
     }
 
@@ -1432,6 +2069,8 @@ class OafServerService extends Service {
 
     // 记录会话-用户映射
     await this.store.upsertSessionUser(sessionId, userId);
+    // 会话标题：首条用户消息后异步调标题模型（已有标题 / 正在生成时内部跳过，失败回退首条消息截断）
+    void this.generateTitle(sessionId, text, userId).catch((err) => console.warn('[title] task failed:', err?.message ?? err));
 
     const writer = SseWriter.open(res, this.heartbeatMs);
     const rt = this.runtimeOf(sessionId);
@@ -1444,7 +2083,12 @@ class OafServerService extends Service {
 
     // 对外前缀（subpath-routing-design §3.1）：入口解析一次，随行到 file_ready 的合成点
     const externalPrefix = forwardedPrefix(req.headers);
-    void this.startTurn({ sessionId, userId, text: message, fileIds, writer, externalPrefix });
+    void this.startTurn({
+      sessionId, userId, text, fileIds, writer, externalPrefix,
+      tools: body.tools ?? null,
+      skills: body.skills ?? null,
+      preset: presetTurn,
+    });
   }
 
   /** fileIds → 工作区物化（AF UploadWorkspaceInjector 语义的本地档）。 */
@@ -1602,6 +2246,94 @@ class OafServerService extends Service {
     sendJson(res, 202, { session_id: sessionId, reply_id: target, state: 'stopping' });
   }
 
+  // ── 会话级上下文注入（AF SessionContextController；请求者只认 X-User-Id 头）──
+
+  /** POST /threads/{sid}/context —— 注入 / 覆盖一条上下文；全新会话在此被认领进会话列表。 */
+  async handleContextInject(req, res, sessionId) {
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (err) {
+      return sendHttpError(res, err);
+    }
+    const requester = normalizeRequester(headerUserId(req));
+    // Jackson 的 record 反序列化：标量一律落成字符串（数字 key / content 也按字符串处理）
+    const asText = (v) => (v == null || typeof v === 'object' ? v : String(v));
+    const outcome = await this.contextStore.upsert(sessionId, requester, asText(body.key), asText(body.title), asText(body.content));
+    if (outcome.kind === 'entry_limit') {
+      return sendJson(res, 413, {
+        error: 'context_entry_limit_exceeded',
+        message: `Session context entry limit exceeded: ${outcome.count} > ${outcome.maxEntries} entries`,
+        count: outcome.count,
+        maxEntries: outcome.maxEntries,
+      });
+    }
+    if (outcome.kind === 'budget') {
+      return sendJson(res, 413, {
+        error: 'context_budget_exceeded',
+        message: `Session context budget exceeded: ${outcome.totalChars} > ${outcome.maxTotalChars} chars`,
+        contentChars: outcome.contentChars,
+        totalChars: outcome.totalChars,
+        maxTotalChars: outcome.maxTotalChars,
+      });
+    }
+    if (outcome.kind !== 'accepted') return sendHttpError(res, threadNotFound(sessionId));
+    sendJson(res, outcome.created ? 201 : 200, {
+      sessionId,
+      key: outcome.key,
+      title: outcome.title,
+      contentChars: outcome.contentChars,
+      totalChars: outcome.totalChars,
+      maxTotalChars: outcome.maxTotalChars,
+      created: outcome.created,
+      effectiveFrom: 'next_turn',
+    });
+  }
+
+  /** GET /threads/{sid}/context[?includeContent=true] —— 条目清单（缺省不带正文）。 */
+  async handleContextList(req, res, sessionId) {
+    if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    const includeContent = new URL(req.url, 'http://x').searchParams.get('includeContent') === 'true';
+    const entries = await this.contextStore.findBySession(sessionId);
+    sendJson(res, 200, {
+      sessionId,
+      totalChars: entries.reduce((sum, e) => sum + e.contentChars, 0),
+      maxTotalChars: this.contextStore.maxTotalChars,
+      entries: entries.map((e) => {
+        const item = {
+          key: e.key,
+          title: e.title,
+          contentChars: e.contentChars,
+          createdAt: formatUtcDateTime(e.createdAt),
+          updatedAt: formatUtcDateTime(e.updatedAt),
+        };
+        if (includeContent) item.content = e.content;
+        return item;
+      }),
+    });
+  }
+
+  /** DELETE /threads/{sid}/context/{key} —— 移除一条上下文。 */
+  async handleContextRemove(req, res, sessionId, keyRaw) {
+    const requester = normalizeRequester(headerUserId(req));
+    const key = String(keyRaw ?? '');
+    const outcome = await this.contextStore.remove(sessionId, requester, key);
+    if (outcome.kind === 'not_owned') return sendHttpError(res, threadNotFound(sessionId));
+    if (outcome.kind === 'not_found') {
+      return sendJson(res, 404, { error: 'context_not_found', message: `Context '${key}' not found in session '${sessionId}'` });
+    }
+    sendJson(res, 200, { sessionId, key, deleted: true });
+  }
+
+  /** history / 详情里的 context 段：带正文与字符数（AF ThreadController 的会话上下文平级返回）。 */
+  async contextViewOf(sessionId) {
+    const entries = await this.contextStore.findBySession(sessionId).catch(() => []);
+    return entries.map((e) => ({
+      key: e.key, title: e.title, content: e.content, content_chars: e.contentChars,
+      created_at: formatUtcDateTime(e.createdAt), updated_at: formatUtcDateTime(e.updatedAt),
+    }));
+  }
+
   /** GET /threads/{sid}/history —— 历史消息 + 待确认卡片 + 产出文件。 */
   async handleHistory(req, res, sessionId) {
     if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
@@ -1614,7 +2346,7 @@ class OafServerService extends Service {
       files,
       hasMore: false,
       nextBeforeId: null,
-      context: [],
+      context: await this.contextViewOf(sessionId),
       messages,
     });
   }
@@ -1635,7 +2367,7 @@ class OafServerService extends Service {
       files,
       hasMore: false,
       nextBeforeId: null,
-      context: [],
+      context: await this.contextViewOf(sessionId),
       messages,
     });
   }
@@ -1645,6 +2377,7 @@ class OafServerService extends Service {
     if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
     const rt = this.runtimes.get(sessionId);
     if (rt?.handle) await rt.handle.dispose().catch(() => {});
+    for (const dispose of rt?.scopedToolDisposers ?? []) dispose();
     this.runtimes.delete(sessionId);
     let affected = await this.store.deleteSession(sessionId).catch((err) => {
       console.error('[oaf-server] deleteSession failed:', err);

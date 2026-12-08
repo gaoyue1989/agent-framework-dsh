@@ -1,0 +1,37 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "session_id": "${run}-preset",
+    "pendingConfirm": null,
+    "files": [],
+    "hasMore": false,
+    "nextBeforeId": null,
+    "context": [],
+    "messages": [
+      {
+        "role": "user",
+        "content": "[E2E:plain] oaf-golden 预置问题",
+        "msg_id": "ca41cfa4-e5a6-4381-9e6c-28cb8bc3921d",
+        "name": "${run}-user",
+        "origin": "archive"
+      },
+      {
+        "role": "assistant",
+        "content": "今天共有三条要闻：oaf-golden 预置答案",
+        "msg_id": "83b6ae24-246d-4b8b-89cf-57307988a070",
+        "name": "E2E Test Agent",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "今天共有三条要闻：oaf-golden 预置答案"
+          }
+        ],
+        "origin": "archive",
+        "reply_id": "c53c4304-7c0c-4e00-99fc-1cae27e1450b"
+      }
+    ]
+  }
+}

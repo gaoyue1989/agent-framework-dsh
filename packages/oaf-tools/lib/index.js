@@ -1,22 +1,21 @@
 /**
- * AF 自定义工具对位（agent-framework @Tool 注解等价，AGENTS.md「自定义工具」表）：
- *
- * - echo(text)：回显输入（S4 契约：结果 `echo: {text}`）
- * - get_current_time(timezone)：指定时区当前时间
- * - present_file(file_path, file_content_base64?)：工作区产物登记为可下载交付
- *   （file_asset 落库 + `oaf/file-ready` 事件 → oaf-server 合成 file_ready 帧）
- * - present_url(file_name, url, mime_type?, size?)：外部交付物登记（登记侧执行
- *   FILE_EXTERNAL_URL_PREFIXES 前缀白名单，下载侧代理回源二次校验）
+ * AF 工具面对位：模型可见的 AF 工具（SDK 内置 + 包自定义工具）在 dsh 注册表按同名登记，
+ * 描述 / 参数 schema / 结果文本逐条对齐 AF（见 af-tool-facade.js）。交付物类工具
+ * （present_file / present_files / present_url）在这里落 file_asset 并广播 `oaf/file-ready`
+ * （oaf-server 据此合成 file_ready 帧）；present_url 登记侧执行 FILE_EXTERNAL_URL_PREFIXES
+ * 前缀白名单，下载侧代理回源二次校验。
  *
  * @module @oaf/oaf-tools
  */
 import { randomUUID } from 'node:crypto';
-import { readFileSync, existsSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
+import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { Service } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createPool, ensureDatabase, migrate } from '@oaf/oaf-common';
+import { createAfToolFacade } from './af-tool-facade.js';
+import { memoryDirOf } from './memory-tools.js';
 
 /** Cordis 插件名（Loader 诊断用）。 */
 export const name = 'oaf-tools';
@@ -51,18 +50,13 @@ export function fileStorageRoot() {
   return root;
 }
 
-/** 工具名 → 摘要文案（AF ToolSummaryGenerator 对位，oaf-server 合成帧用）。 */
-export function summarizeToolCall(name, args) {
-  switch (name) {
-    case 'echo':
-      return `echo ${String(args?.text ?? '').slice(0, 60)}`;
-    case 'present_file':
-      return `交付 ${String(args?.file_path ?? '')}`;
-    case 'present_url':
-      return `登记外部交付 ${String(args?.file_name ?? '')}`;
-    default:
-      return `执行 ${name}`;
-  }
+/**
+ * 记忆根目录：落在工作区根（AGENT_WORKSPACE_DIR）下的隐藏段 `.memory`——与会话工作区目录互不可见
+ * （模型按会话工作区列目录时看不到记忆文件）；OAF_MEMORY_DIR 可单独指定。
+ */
+export function memoryRoot() {
+  return process.env.OAF_MEMORY_DIR
+    ?? join(process.env.AGENT_WORKSPACE_DIR ?? join(tmpdir(), 'oaf-dsh-workspaces'), '.memory');
 }
 
 class OafToolsService extends Service {
@@ -77,6 +71,22 @@ class OafToolsService extends Service {
     super(ctx, 'oafTools');
     this.config = config;
     this.pool = undefined;
+    /** 包内技能目录（oaf-server 启动时按 AGENT_CONFIG_DIR 注入；load_skill_through_path 用）。 */
+    this.skillsRoot = undefined;
+    /** 会话 → 用户 id 解析器（oaf-server 注入；交付物登记的 user_key 用）。 */
+    this.sessionUserOf = undefined;
+    /** agent 名（oaf-server 注入；会话记忆目录的 agent 段，缺省 agent）。 */
+    this.memoryAgentName = undefined;
+  }
+
+  /**
+   * 会话记忆目录（AF Channel 链路下 SDK 的用户隔离档以会话键为键：每个会话一份 MEMORY.md 与 memory/）；
+   * memory_* 工具与 turn 结束后的记忆抽取共用。
+   */
+  memoryDirOfSession(sessionId) {
+    const dir = memoryDirOf(memoryRoot(), this.memoryAgentName, sessionId);
+    mkdirSync(dir, { recursive: true });
+    return dir;
   }
 
   async [Service.init]() {
@@ -111,110 +121,25 @@ class OafToolsService extends Service {
   }
 
   registerTools() {
-    const disposers = [
-      // echo：S4 契约（结果 `echo: {text}`）
-      this.ctx.tools.register(defineTool({
-        name: 'echo',
-        description: '回显输入文本，用于端到端链路验证。',
-        parameters: { text: { type: 'string', required: true, description: '要回显的文本' } },
-        output: {
-          schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } },
-          render: (args) => [{ type: 'text', text: `echo: ${args.text}` }],
-        },
-        execute: async (args) => ({ text: `echo: ${args.text}` }),
-      })),
-      this.ctx.tools.register(defineTool({
-        name: 'get_current_time',
-        description: '获取指定时区（默认 Asia/Shanghai）的当前时间。',
-        parameters: { timezone: { type: 'string', description: 'IANA 时区名，如 Asia/Shanghai' } },
-        output: {
-          schema: { type: 'object', additionalProperties: false, properties: { time: { type: 'string', required: true } } },
-          render: (args, value) => [{ type: 'text', text: value.time }],
-        },
-        execute: async (args) => {
-          const tz = args?.timezone || 'Asia/Shanghai';
-          let time;
-          try {
-            time = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, dateStyle: 'full', timeStyle: 'long' }).format(new Date());
-          } catch {
-            time = new Date().toISOString();
-          }
-          return { time: `${time}（${tz}）` };
-        },
-      })),
-      this.ctx.tools.register(defineTool({
-        name: 'present_file',
-        description: '把工作区产物登记为用户可下载的交付文件（可传 file_content_base64 直接登记内容）。',
-        parameters: {
-          file_path: { type: 'string', required: true, description: '工作区相对或绝对路径' },
-          file_content_base64: { type: 'string', description: '可选：直接登记的 base64 内容' },
-        },
-        output: {
-          schema: { type: 'object', additionalProperties: false, properties: { file_id: { type: 'string', required: true }, file_name: { type: 'string', required: true }, mime_type: { type: 'string' }, size: { type: 'number' } } },
-          render: (args, value) => [{ type: 'text', text: `已登记交付文件 ${value.file_name}（${value.file_id}）` }],
-        },
-        execute: async (args, exec) => {
-          const cwd = exec.agent?.session?.header?.cwd ?? process.cwd();
-          const rawPath = String(args.file_path ?? '');
-          const abs = rawPath.startsWith('/') ? rawPath : join(cwd, rawPath);
-          if (!existsSync(abs)) throw new Error(`文件不存在: ${rawPath}`);
-          const buf = args.file_content_base64
-            ? Buffer.from(String(args.file_content_base64), 'base64')
-            : readFileSync(abs);
-          const asset = await this.presentAsset({
-            sessionId: this.currentSessionId(exec),
-            userId: exec.agent?.id ?? '',
-            fileName: basename(abs),
-            mimeType: guessMime(basename(abs)),
-            size: buf.length,
-            sourcePath: abs,
-          });
-          return asset;
-        },
-      })),
-      this.ctx.tools.register(defineTool({
-        name: 'present_url',
-        description: '把外部系统的 http(s) 产物登记为用户可下载的交付（运行时经白名单代理回源）。',
-        parameters: {
-          file_name: { type: 'string', required: true, description: '展示文件名' },
-          url: { type: 'string', required: true, description: 'http(s) 下载地址' },
-          mime_type: { type: 'string', description: 'MIME 类型' },
-          size: { type: 'integer', description: '字节数' },
-        },
-        output: {
-          schema: { type: 'object', additionalProperties: false, properties: { file_id: { type: 'string', required: true }, file_name: { type: 'string', required: true }, mime_type: { type: 'string' }, size: { type: 'number' } } },
-          render: (args, value) => [{ type: 'text', text: `已登记外部交付 ${value.file_name}（${value.file_id}）` }],
-        },
-        execute: async (args, exec) => {
-          const url = String(args.url ?? '').trim();
-          // 登记侧白名单（AF FileTools.presentUrl 同款语义，issue dsh#2）：
-          // 失败/拒绝路径只回错误结果，不落 file_asset、不发 file-ready 事件
-          const prefixes = (process.env.FILE_EXTERNAL_URL_PREFIXES ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-          if (!prefixes.length) throw new Error('present_url unavailable: no external URL prefixes configured (FILE_EXTERNAL_URL_PREFIXES)');
-          if (!url) throw new Error('url is required');
-          if (!/^https?:\/\//.test(url)) throw new Error(`url must be http(s): ${url}`);
-          const allowed = prefixes.some((p) => url === p || url.startsWith(p + '/'));
-          if (!allowed) throw new Error(`url not in configured external prefixes: ${url}`);
-          const asset = await this.presentAsset({
-            sessionId: this.currentSessionId(exec),
-            userId: exec.agent?.id ?? '',
-            fileName: String(args.file_name ?? 'download'),
-            mimeType: String(args.mime_type ?? 'application/octet-stream'),
-            size: Number(args.size ?? 0),
-            externalUrl: url,
-          });
-          return asset;
-        },
-      })),
-    ];
+    const sessionIdOf = (exec) => this.currentSessionId(exec);
+    const userIdOf = (exec) => (this.sessionUserOf ? this.sessionUserOf(sessionIdOf(exec)) : '') ?? '';
+    this.facade = createAfToolFacade({
+      presentAsset: (asset) => this.presentAsset(asset),
+      sessionIdOf,
+      userIdOf,
+      skillsRoot: this.skillsRoot,
+      memoryDirOf: (exec) => this.memoryDirOfSession(sessionIdOf(exec)),
+    });
+    // 与 dsh 原生工具重名的几个（web_fetch / web_search）不能在全局层重复登记：留给 oaf-server
+    // 在挂载 agent 时按 agent 作用域注册（scoped 工具遮蔽同名全局工具）
+    this.afScopedTools = this.facade.scoped;
+    const disposers = this.facade.global.map((tool) => this.ctx.tools.register(tool));
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
   }
 
-  /** 会话键：AF file_asset.session_id 绑定业务会话（不得是网关 hash）。 */
+  /** 会话键：dsh SessionId 即创建 agent 时传入的 AF 会话键（file_asset.session_id 绑定业务会话，不得是网关 hash）。 */
   currentSessionId(exec) {
-    const sid = exec.agent?.id ?? '';
-    // dsh SessionId 即我们创建 agent 时传入的 AF 会话键
-    return String(sid);
+    return String(exec?.agent?.id ?? '');
   }
 }
 

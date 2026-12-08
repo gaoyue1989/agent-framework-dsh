@@ -7,7 +7,7 @@
     "session_id": "${run}",
     "user_id": "${run}-user",
     "model": "",
-    "updated_at": "2026-12-08T12:15:00+08:00",
+    "updated_at": "2026-12-08T19:35:11+08:00",
     "pendingConfirm": null,
     "files": [],
     "hasMore": false,
@@ -17,7 +17,7 @@
       {
         "role": "user",
         "content": "[E2E:plain] oaf-golden",
-        "msg_id": "15b55f13-3a43-4d96-8f71-e55a9f9a4f9b",
+        "msg_id": "78aa8462-c2e4-4987-a63b-89f31a051842",
         "name": "${run}-user",
         "origin": "archive"
       },
@@ -33,7 +33,7 @@
           }
         ],
         "origin": "archive",
-        "reply_id": "9e697d6b-ff2c-4c4e-b542-1d94aeaff0a7"
+        "reply_id": "8d6de123-35a7-4d5f-829e-d1332c1e4327"
       }
     ]
   }

@@ -1,0 +1,16 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "sessionId": "${run}-ctx",
+    "key": "headline",
+    "title": "今日头条",
+    "contentChars": 6,
+    "totalChars": 19,
+    "maxTotalChars": 30000,
+    "created": false,
+    "effectiveFrom": "next_turn"
+  }
+}

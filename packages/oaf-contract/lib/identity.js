@@ -20,7 +20,8 @@ const JAVA_TRIM_TRAIL = /[\u0000-\u0020]+$/;
 const JAVA_BLANK = /^[ \t\n\u000b\f\r]*$/;
 const JAVA_WS = /[ \t\n\u000b\f\r]+/g;
 
-const isJavaBlank = s => s == null || JAVA_BLANK.test(s);
+/** Java `String.isBlank()`：null 或全是 Java 空白。 */
+export const isJavaBlank = s => s == null || JAVA_BLANK.test(s);
 
 /**
  * 把字符串安全化为路径段（AF PathSafe.sanitize）：

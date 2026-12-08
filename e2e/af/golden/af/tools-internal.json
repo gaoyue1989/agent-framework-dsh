@@ -4,16 +4,152 @@
     "content-type": "application/json"
   },
   "body": {
-    "totalCount": 23,
-    "sdkInternalCount": 21,
+    "mcpCount": 18,
+    "sdkInternal": [
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "edit_file",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "glob_files",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "grep_files",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "list_files",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "load_skill_through_path",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "memory_get",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "memory_save",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "memory_search",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "plan_enter",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "plan_exit",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "plan_write",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "propose_skill",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "read_file",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "session_history",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "session_list",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "session_search",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "skill_manage",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "wait_async_results",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "web_fetch",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "web_search",
+        "sessionControllable": false
+      },
+      {
+        "source": "sdk",
+        "category": "sdk",
+        "name": "write_file",
+        "sessionControllable": false
+      }
+    ],
     "tools": [
       {
-        "name": "create_oaf_zip",
-        "fullName": "mcp__bench__create_oaf_zip",
+        "name": "bench_echo",
+        "fullName": "mcp__bench__bench_echo",
         "server": "bench",
         "category": "mcp",
         "sessionControllable": true,
-        "description": "Assemble an OAF package and register it（mock：固定返回 packageId/download_url，download_url 指向本服务的 /packages/7/download 固定 zip 字节）"
+        "description": "回显输入文本（压测专用）"
+      },
+      {
+        "name": "broken_render",
+        "fullName": "mcp__order__broken_render",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "展示一张确认卡片（演示渲染服务故障）。参数 order_id。",
+        "directReturn": true
       },
       {
         "name": "check_oaf_package",
@@ -24,12 +160,54 @@
         "description": "Validate an OAF package AGENTS.md frontmatter（mock：固定返回 valid=true，e2e F12/U12 链路）"
       },
       {
-        "name": "bench_echo",
-        "fullName": "mcp__bench__bench_echo",
+        "name": "confirm_application",
+        "fullName": "mcp__approval__confirm_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。"
+      },
+      {
+        "name": "confirm_application",
+        "fullName": "mcp__cards__confirm_application",
+        "server": "cards",
+        "category": "mcp",
+        "sessionControllable": false,
+        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。",
+        "uiResourceUri": "ui://approval/application-form.html",
+        "appOnly": true
+      },
+      {
+        "name": "create_application",
+        "fullName": "mcp__approval__create_application",
+        "server": "approval",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "创建模型服务申请单，收集用户输入（申请标题 title、申请文本 description、文件链接列表 file_links）。返回 application_id。"
+      },
+      {
+        "name": "create_oaf_zip",
+        "fullName": "mcp__bench__create_oaf_zip",
         "server": "bench",
         "category": "mcp",
         "sessionControllable": true,
-        "description": "回显输入文本（压测专用）"
+        "description": "Assemble an OAF package and register it（mock：固定返回 packageId/download_url，download_url 指向本服务的 /packages/7/download 固定 zip 字节）"
+      },
+      {
+        "declared": false,
+        "name": "echo",
+        "source": "builtin",
+        "category": "internal",
+        "sessionControllable": true
+      },
+      {
+        "name": "empty_render",
+        "fullName": "mcp__order__empty_render",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "展示一张内容为空的确认卡片。参数 order_id。",
+        "directReturn": true
       },
       {
         "name": "get_application",
@@ -38,6 +216,85 @@
         "category": "mcp",
         "sessionControllable": true,
         "description": "查询申请单详情（含 stage 状态），参数 application_id。"
+      },
+      {
+        "name": "get_application",
+        "fullName": "mcp__denied__get_application",
+        "server": "denied",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "查询申请单详情（含 stage 状态），参数 application_id。"
+      },
+      {
+        "declared": false,
+        "name": "get_current_time",
+        "source": "builtin",
+        "category": "internal",
+        "sessionControllable": true
+      },
+      {
+        "name": "lookup_order",
+        "fullName": "mcp__order__lookup_order",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "查询订单物流状态。参数 order_id。"
+      },
+      {
+        "name": "notify_warehouse",
+        "fullName": "mcp__order__notify_warehouse",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "通知仓库核对订单库存。参数 order_id。"
+      },
+      {
+        "declared": false,
+        "name": "present_file",
+        "source": "builtin",
+        "category": "internal",
+        "sessionControllable": true
+      },
+      {
+        "declared": false,
+        "name": "present_files",
+        "source": "builtin",
+        "category": "internal",
+        "sessionControllable": true
+      },
+      {
+        "declared": false,
+        "name": "present_url",
+        "source": "builtin",
+        "category": "internal",
+        "sessionControllable": true
+      },
+      {
+        "name": "render_chart_png",
+        "fullName": "mcp__order__render_chart_png",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "渲染订单金额占比图并直接展示给用户。调用后图片会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "render_confirm_card",
+        "fullName": "mcp__order__render_confirm_card",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "把订单确认卡片展示给用户。调用后卡片内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
+      },
+      {
+        "name": "render_two_part_card",
+        "fullName": "mcp__order__render_two_part_card",
+        "server": "order",
+        "category": "mcp",
+        "sessionControllable": true,
+        "description": "把订单确认卡片分上下两部分展示给用户。调用后两部分内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
+        "directReturn": true
       },
       {
         "name": "show_application_form",
@@ -57,48 +314,6 @@
         "description": "提交申请单进入人工审批。需先确认表单。参数 application_id。"
       },
       {
-        "name": "confirm_application",
-        "fullName": "mcp__approval__confirm_application",
-        "server": "approval",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。"
-      },
-      {
-        "name": "create_application",
-        "fullName": "mcp__approval__create_application",
-        "server": "approval",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "创建模型服务申请单，收集用户输入（申请标题 title、申请文本 description、文件链接列表 file_links）。返回 application_id。"
-      },
-      {
-        "name": "get_application",
-        "fullName": "mcp__denied__get_application",
-        "server": "denied",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "查询申请单详情（含 stage 状态），参数 application_id。"
-      },
-      {
-        "name": "confirm_application",
-        "fullName": "mcp__cards__confirm_application",
-        "server": "cards",
-        "category": "mcp",
-        "sessionControllable": false,
-        "description": "卡片内部工具：确认或返回修改申请表单（app_only，不对 LLM 暴露）。",
-        "uiResourceUri": "ui://approval/application-form.html",
-        "appOnly": true
-      },
-      {
-        "name": "notify_warehouse",
-        "fullName": "mcp__order__notify_warehouse",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "通知仓库核对订单库存。参数 order_id。"
-      },
-      {
         "name": "submit_order",
         "fullName": "mcp__order__submit_order",
         "server": "order",
@@ -106,228 +321,13 @@
         "sessionControllable": true,
         "description": "提交订单并把订单回执展示给用户。执行前需要用户授权。参数 order_id。",
         "directReturn": true
-      },
-      {
-        "name": "render_two_part_card",
-        "fullName": "mcp__order__render_two_part_card",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "把订单确认卡片分上下两部分展示给用户。调用后两部分内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
-        "directReturn": true
-      },
-      {
-        "name": "render_confirm_card",
-        "fullName": "mcp__order__render_confirm_card",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "把订单确认卡片展示给用户。调用后卡片内容会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
-        "directReturn": true
-      },
-      {
-        "name": "lookup_order",
-        "fullName": "mcp__order__lookup_order",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "查询订单物流状态。参数 order_id。"
-      },
-      {
-        "name": "render_chart_png",
-        "fullName": "mcp__order__render_chart_png",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "渲染订单金额占比图并直接展示给用户。调用后图片会原样显示在用户界面上，本轮对话到此结束。参数 order_id。",
-        "directReturn": true
-      },
-      {
-        "name": "broken_render",
-        "fullName": "mcp__order__broken_render",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "展示一张确认卡片（演示渲染服务故障）。参数 order_id。",
-        "directReturn": true
-      },
-      {
-        "name": "empty_render",
-        "fullName": "mcp__order__empty_render",
-        "server": "order",
-        "category": "mcp",
-        "sessionControllable": true,
-        "description": "展示一张内容为空的确认卡片。参数 order_id。",
-        "directReturn": true
-      },
-      {
-        "declared": false,
-        "category": "internal",
-        "source": "builtin",
-        "name": "echo",
-        "sessionControllable": true
-      },
-      {
-        "declared": false,
-        "category": "internal",
-        "source": "builtin",
-        "name": "get_current_time",
-        "sessionControllable": true
-      },
-      {
-        "declared": false,
-        "category": "internal",
-        "source": "builtin",
-        "name": "present_file",
-        "sessionControllable": true
-      },
-      {
-        "declared": false,
-        "category": "internal",
-        "source": "builtin",
-        "name": "present_files",
-        "sessionControllable": true
-      },
-      {
-        "declared": false,
-        "category": "internal",
-        "source": "builtin",
-        "name": "present_url",
-        "sessionControllable": true
       }
     ],
-    "sdkInternal": [
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "edit_file",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "glob_files",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "grep_files",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "list_files",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "load_skill_through_path",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "memory_get",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "memory_save",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "memory_search",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "plan_enter",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "plan_exit",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "plan_write",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "propose_skill",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "read_file",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "session_history",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "session_list",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "session_search",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "skill_manage",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "wait_async_results",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "web_fetch",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "web_search",
-        "sessionControllable": false
-      },
-      {
-        "category": "sdk",
-        "source": "sdk",
-        "name": "write_file",
-        "sessionControllable": false
-      }
-    ],
-    "mcpCount": 18,
+    "sdkInternalCount": 21,
+    "totalCount": 23,
+    "internalCount": 5,
     "sessionTools": {
       "count": 22,
-      "hint": "Pass these names (bare) in chat/A2A 'tools'; MCP tools also accept full name mcp__{server}__{tool}. Built-in tools are always visible and not session-controllable (disable via package deniedTools).",
       "tools": [
         "echo",
         "get_current_time",
@@ -351,8 +351,8 @@
         "present_file",
         "present_files",
         "present_url"
-      ]
-    },
-    "internalCount": 5
+      ],
+      "hint": "Pass these names (bare) in chat/A2A 'tools'; MCP tools also accept full name mcp__{server}__{tool}. Built-in tools are always visible and not session-controllable (disable via package deniedTools)."
+    }
   }
 }
