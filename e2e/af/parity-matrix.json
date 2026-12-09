@@ -369,11 +369,11 @@
       "status": "passed",
       "expected": "passed",
       "annotations": [],
-      "duration": 1023,
+      "duration": 1169,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796786979484.3157,
       "_fullRun": true,
-      "_report": ".report/core.json",
+      "_report": ".report/focus-1796786974.json",
       "verdict": "pass",
       "note": ""
     },
@@ -401,11 +401,11 @@
       "status": "passed",
       "expected": "passed",
       "annotations": [],
-      "duration": 1025,
+      "duration": 1055,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796786979484.3157,
       "_fullRun": true,
-      "_report": ".report/core.json",
+      "_report": ".report/focus-1796786974.json",
       "verdict": "pass",
       "note": ""
     },
@@ -417,11 +417,11 @@
       "status": "passed",
       "expected": "passed",
       "annotations": [],
-      "duration": 1259,
+      "duration": 1290,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796786979484.3157,
       "_fullRun": true,
-      "_report": ".report/core.json",
+      "_report": ".report/focus-1796786974.json",
       "verdict": "pass",
       "note": ""
     },
@@ -1505,11 +1505,11 @@
       "status": "passed",
       "expected": "passed",
       "annotations": [],
-      "duration": 153,
+      "duration": 150,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796786979484.3157,
       "_fullRun": true,
-      "_report": ".report/core.json",
+      "_report": ".report/focus-1796786974.json",
       "verdict": "pass",
       "note": ""
     },
@@ -2219,15 +2219,15 @@
       "title": "R4 kill 执行副本 → 接管 interrupted",
       "path": "api-multi-kill.spec.ts",
       "id": "R4",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
       "annotations": [],
-      "duration": 0,
+      "duration": 15389,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787401077.138,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787384.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R1 completed 续传全量回放": {
@@ -2235,15 +2235,24 @@
       "title": "R1 completed 续传全量回放",
       "path": "api-multi.spec.ts",
       "id": "R1",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 205,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R2 working 跨副本断连续传（尾部事件）": {
@@ -2251,15 +2260,24 @@
       "title": "R2 working 跨副本断连续传（尾部事件）",
       "path": "api-multi.spec.ts",
       "id": "R2",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 3041,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R3 同会话并发排队 waiting": {
@@ -2267,15 +2285,24 @@
       "title": "R3 同会话并发排队 waiting",
       "path": "api-multi.spec.ts",
       "id": "R3",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 2194,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R5 跨副本并发 confirm 互斥": {
@@ -2283,15 +2310,24 @@
       "title": "R5 跨副本并发 confirm 互斥",
       "path": "api-multi.spec.ts",
       "id": "R5",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 1735,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R6 跨副本事件完整性对账": {
@@ -2299,15 +2335,24 @@
       "title": "R6 跨副本事件完整性对账",
       "path": "api-multi.spec.ts",
       "id": "R6",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 527,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R7 跨副本会话上下文：A 副本注入 → B 副本对话的系统提示词可见 → LB 回放平级返回": {
@@ -2315,15 +2360,24 @@
       "title": "R7 跨副本会话上下文：A 副本注入 → B 副本对话的系统提示词可见 → LB 回放平级返回",
       "path": "api-multi.spec.ts",
       "id": "R7",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 141,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::R8 跨副本预置轮：A 副本写入一问一答 → B 副本历史可见，后续提问的模型请求携带这组问答": {
@@ -2331,15 +2385,24 @@
       "title": "R8 跨副本预置轮：A 副本写入一问一答 → B 副本历史可见，后续提问的模型请求携带这组问答",
       "path": "api-multi.spec.ts",
       "id": "R8",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 261,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-multi::STP2 跨副本停止：B 直发 stop → A 流收到 cancelled → status/回放收敛": {
@@ -2347,15 +2410,24 @@
       "title": "STP2 跨副本停止：B 直发 stop → A 流收到 cancelled → status/回放收敛",
       "path": "api-multi.spec.ts",
       "id": "STP2",
-      "status": "not-run",
+      "status": "passed",
       "expected": "passed",
-      "annotations": [],
-      "duration": 0,
+      "annotations": [
+        {
+          "type": "serial",
+          "location": {
+            "file": "/root/.zcode/worktrees/d76d/agent-framework-dsh/.af-e2e/agent-framework/e2e/tests/api-multi.spec.ts",
+            "line": 0,
+            "column": 0
+          }
+        }
+      ],
+      "duration": 1339,
       "error": "",
-      "_runAt": 0,
-      "_fullRun": false,
-      "_report": "",
-      "verdict": "not-run",
+      "_runAt": 1796787384271.528,
+      "_fullRun": true,
+      "_report": ".report/focus-1796787373.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-protocol-multi::P1 跨副本委派：LB 随机路由 spawn → 完成 → lead 收割汇总": {
@@ -3655,6 +3727,6 @@
       "note": ""
     }
   },
-  "generatedAt": "2026-12-09T02:51:23.991Z",
+  "generatedAt": "2026-12-09T03:36:42.265Z",
   "baseline": "a98771a3bed991c4343917f01ae7159f61118728"
 }

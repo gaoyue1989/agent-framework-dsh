@@ -85,6 +85,7 @@ function service({ events = {}, historyArchiveEnabled = true, archiveFails = fal
   svc.eventStore = { findReplyIds: async () => replyIds, finishTurn: async () => {} };
   svc.stops = { consume() {} };
   svc.intent = { clear: async () => {} };
+  svc.ctx.sessionPersistence = { settle: async () => {} };
   const order = [];
   svc.lease = { release: () => order.push('release') };
   svc.order = order;

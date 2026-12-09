@@ -281,7 +281,14 @@ try {
     resume.find((f) => f.type === 'tool_call_summary')?.summary === '执行 delete_service');
   check('拒绝原因带审批语义（rejected/已拒绝）', raw2.includes('rejected') || raw2.includes('已拒绝'));
   check('工具体未执行（假 server 无 DELETED 输出）', !raw2.includes('DELETED') && !raw.includes('DELETED'));
-  const stDone = await getJson(`/threads/${sid}/status`, OWNER);
+  // 恢复轮的收尾（意图清理 / 租约释放）与 AGENT_END 帧是两个时点：状态按最终一致性轮询收敛
+  let stDone = null;
+  const stDeadline = Date.now() + 15_000;
+  while (Date.now() < stDeadline) {
+    stDone = await getJson(`/threads/${sid}/status`, OWNER);
+    if (stDone.state === 'completed' && stDone.pending_confirm === '') break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
   check('恢复段收尾后 /status = completed（挂起项已消费）', stDone.state === 'completed' && stDone.pending_confirm === '',
     JSON.stringify(stDone));
   const hist = await getJson(`/threads/${sid}/history`, OWNER);

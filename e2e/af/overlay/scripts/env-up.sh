@@ -174,8 +174,18 @@ start_lb() { # $1=对外端口 $2/$3=upstream 副本端口 $4=容器名（protoc
   sed "s|__UPSTREAM_A__|host.docker.internal:$2|g; s|__UPSTREAM_B__|host.docker.internal:$3|g" \
     "$ROOT/fixtures/nginx-lb.conf.template" > "$NGINX_CONF"
   docker rm -f "e2e-$4" >/dev/null 2>&1 || true
-  docker run -d --name "e2e-$4" -p "$1:80" --add-host=host.docker.internal:host-gateway \
-    -v "$NGINX_CONF:/etc/nginx/nginx.conf:ro" "${E2E_NGINX_IMAGE:-nginx:alpine}" > /dev/null
+  # [dsh-overlay] 镜像不可拉取的环境回退本机原生 nginx（upstream 指向 127.0.0.1，listen 换端口）；
+  # docker 成功时行为与上游一致
+  if docker run -d --name "e2e-$4" -p "$1:80" --add-host=host.docker.internal:host-gateway \
+    -v "$NGINX_CONF:/etc/nginx/nginx.conf:ro" "${E2E_NGINX_IMAGE:-nginx:alpine}" > /dev/null 2>&1; then
+    "$ROOT/scripts/wait-ready.sh" "http://127.0.0.1:$1/health" 30 "$4"
+    return
+  fi
+  HOST_CONF="$RUNTIME/nginx-$4.host.conf"
+  sed "s|host.docker.internal|127.0.0.1|g; s|listen 80;|listen $1;|" "$NGINX_CONF" > "$HOST_CONF"
+  echo "$HOST_CONF" > "$RUNTIME/nginx-$4.host.path"
+  nginx -t -c "$HOST_CONF" >/dev/null 2>&1 || { echo "[env-up] 原生 nginx 配置校验失败（$HOST_CONF）"; exit 1; }
+  nginx -c "$HOST_CONF"
   "$ROOT/scripts/wait-ready.sh" "http://127.0.0.1:$1/health" 30 "$4"
 }
 
@@ -212,10 +222,7 @@ case "$E2E_GROUP" in
     # nginx 轮询 LB（刷新续传必须由基础设施真实发生随机路由）
     NGINX_CONF="$RUNTIME/nginx-lb.conf"
     sed "s|__UPSTREAM_A__|host.docker.internal:$((E2E_BASE_PORT + 1))|g; s|__UPSTREAM_B__|host.docker.internal:$((E2E_BASE_PORT + 2))|g" "$ROOT/fixtures/nginx-lb.conf.template" > "$NGINX_CONF"
-    docker rm -f e2e-lb >/dev/null 2>&1 || true
-    docker run -d --name e2e-lb -p "$E2E_BASE_PORT:80" --add-host=host.docker.internal:host-gateway \
-      -v "$NGINX_CONF:/etc/nginx/nginx.conf:ro" nginx:alpine > /dev/null
-    "$ROOT/scripts/wait-ready.sh" "http://127.0.0.1:${E2E_BASE_PORT}/health" 30 nginx-lb
+    start_lb "$E2E_BASE_PORT" "$((E2E_BASE_PORT + 1))" "$((E2E_BASE_PORT + 2))" lb
     ;;
   protocol)
     # T 组先行（travel-fulfillment 设计 §11 M1 / PR #62 遗留 P1-1 切片）：

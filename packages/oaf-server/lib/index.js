@@ -300,6 +300,35 @@ const MIGRATIONS = [
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ],
   },
+  {
+    version: 13,
+    name: 'oaf-server-turn-lease-v13',
+    sql: [
+      // 跨副本 turn 租约（AF V1 基线同构）：PK 冲突 + 过期条件删除 = 接管；心跳续租（20s），
+      // TTL 60s（AGENT_CLEANUP_TURN_LEASE_* 与 AF 同名 env）
+      `CREATE TABLE IF NOT EXISTS turn_lease (
+         session_id VARCHAR(255) NOT NULL PRIMARY KEY,
+         token VARCHAR(64) NOT NULL,
+         expires_at DATETIME(3) NOT NULL,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
+  {
+    version: 14,
+    name: 'oaf-server-turn-stop-v14',
+    sql: [
+      // 跨副本停止请求（AF V1 基线同构）：任意副本受理 → 属主副本轮询派发（turn-stop-design §9）
+      `CREATE TABLE IF NOT EXISTS turn_stop (
+         session_id VARCHAR(255) NOT NULL PRIMARY KEY,
+         reply_id VARCHAR(64) NOT NULL,
+         requested_by VARCHAR(255) NULL,
+         requested_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         KEY idx_turn_stop_reply (reply_id),
+         KEY idx_turn_stop_requested (requested_at)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
 ];
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
@@ -755,33 +784,114 @@ class SessionContextStore {
  * turn 租约（单副本：进程内互斥；多副本阶段换共享存储实现，接口不变）。
  * 同一 session 同一时刻只有一个持有者；释放时唤醒全部等待者重新抢锁。
  */
+/**
+ * 跨副本 turn 租约（AF TurnLeaseStore 对位，turn_lease 表）：
+ * - tryAcquire：INSERT（PK 冲突 = 该会话已有租约行）；冲突后若 expires_at < NOW（前持有者崩溃）
+ *   条件 DELETE 接管并重试一次 INSERT；未过期返回 null（本副本走排队等待）。
+ * - 持锁期间后台续租（renewInterval，AF AGENT_CLEANUP_TURN_LEASE_RENEW_SECONDS 默认 20s；
+ *   TTL AGENT_CLEANUP_TURN_LEASE_TTL_SECONDS 默认 60s）——副本崩溃即停，租约到期供接管。
+ * - isHeld：本副本 holders 命中即 true（热路径零查询）；未命中查 DB（跨副本可见，
+ *   expires_at > NOW）。
+ * - waitForRelease：同副本排队等待保持内存 waiter；跨副本轮询由调用方的排队循环兜底。
+ */
 class TurnLeaseStore {
   #holders = new Map();
   #waiters = new Map();
+  #timers = new Map();
 
-  tryAcquire(sessionId) {
-    if (this.#holders.has(sessionId)) return null;
+  constructor(pool, { ttlSeconds = 60, renewIntervalSeconds = 20 } = {}) {
+    this.pool = pool;
+    this.ttlSeconds = ttlSeconds;
+    this.renewIntervalSeconds = renewIntervalSeconds;
+  }
+
+  async tryAcquire(sessionId) {
     const token = randomUUID();
-    this.#holders.set(sessionId, token);
-    return token;
+    try {
+      await this.pool.query(
+        'INSERT INTO turn_lease (session_id, token, expires_at, created_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))',
+        [sessionId, token, this.ttlSeconds]);
+      this.#holders.set(sessionId, token);
+      this.#startRenew(sessionId, token);
+      return token;
+    } catch (err) {
+      if (!String(err?.code ?? '').startsWith('ER_DUP')) return null;
+      return this.#takeoverIfExpired(sessionId);
+    }
   }
 
-  /** 释放（token 必须是 tryAcquire 得到的同一个；null = 本轮并未持锁，no-op——误放会放掉别人的锁）。 */
-  release(sessionId, token) {
-    if (token == null || this.#holders.get(sessionId) !== token) return;
-    this.#holders.delete(sessionId);
+  /** PK 冲突后的过期接管：条件 DELETE（只影响 1 行 = 接管成功）→ 重试一次 INSERT。 */
+  async #takeoverIfExpired(sessionId) {
+    try {
+      const [result] = await this.pool.query(
+        'DELETE FROM turn_lease WHERE session_id = ? AND expires_at < NOW(3)', [sessionId]);
+      if (Number(result?.affectedRows ?? 0) !== 1) return null;
+      const token = randomUUID();
+      await this.pool.query(
+        'INSERT INTO turn_lease (session_id, token, expires_at, created_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))',
+        [sessionId, token, this.ttlSeconds]);
+      this.#holders.set(sessionId, token);
+      this.#startRenew(sessionId, token);
+      return token;
+    } catch (err) {
+      console.warn(`TurnLeaseStore: takeover failed for ${sessionId}: ${err?.message ?? err}`);
+      return null;
+    }
+  }
+
+  /** 持锁心跳：条件 UPDATE（token 匹配才续）；租约丢失（接管）即停心跳并清本地标记。 */
+  #startRenew(sessionId, token) {
+    if (this.#timers.has(sessionId)) return;
+    const timer = setInterval(() => {
+      this.pool.query(
+        'UPDATE turn_lease SET expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE session_id = ? AND token = ?',
+        [this.ttlSeconds, sessionId, token]).then(([result]) => {
+        if (Number(result?.affectedRows ?? 0) === 0) this.#stopRenew(sessionId, token);
+      }).catch(() => {});
+    }, this.renewIntervalSeconds * 1000);
+    timer.unref?.();
+    this.#timers.set(sessionId, timer);
+  }
+
+  #stopRenew(sessionId, token) {
+    const timer = this.#timers.get(sessionId);
+    if (timer != null && this.#holders.get(sessionId) === token) {
+      clearInterval(timer);
+      this.#timers.delete(sessionId);
+    }
+  }
+
+  /** 释放（token 必须匹配；null = 本轮并未持锁，no-op——误放会放掉别人的锁）。 */
+  async release(sessionId, token) {
+    if (token == null) return;
+    this.#stopRenew(sessionId, token);
+    const wasLocal = this.#holders.get(sessionId) === token;
+    if (wasLocal) this.#holders.delete(sessionId);
     for (const wake of this.#waiters.get(sessionId) ?? []) wake();
+    try {
+      await this.pool.query('DELETE FROM turn_lease WHERE session_id = ? AND token = ?', [sessionId, token]);
+    } catch (err) {
+      console.warn(`TurnLeaseStore: release failed for ${sessionId}: ${err?.message ?? err}`);
+    }
   }
 
-  isHeld(sessionId) {
-    return this.#holders.has(sessionId);
+  /** 本副本持有（热路径零查询）或跨副本租约仍在有效期内（expires_at > NOW）。 */
+  async isHeld(sessionId) {
+    if (this.#holders.has(sessionId)) return true;
+    try {
+      const [rows] = await this.pool.query(
+        'SELECT 1 FROM turn_lease WHERE session_id = ? AND expires_at > NOW(3) LIMIT 1', [sessionId]);
+      return rows.length > 0;
+    } catch {
+      return this.#holders.has(sessionId);
+    }
   }
 
-  /** 等待租约释放（最多 timeoutMs）：释放即醒，超时兜底重试。 */
+  /** 等待租约释放（最多 timeoutMs）：同副本释放即醒，超时兜底重试（跨副本轮询由调用方循环承担）。 */
   waitForRelease(sessionId, timeoutMs) {
     return new Promise((resolve) => {
       const waiters = this.#waiters;
-      function done() {
+      const done = () => {
         clearTimeout(timer);
         const cur = waiters.get(sessionId);
         if (cur) {
@@ -789,7 +899,7 @@ class TurnLeaseStore {
           if (i >= 0) cur.splice(i, 1);
         }
         resolve();
-      }
+      };
       const list = waiters.get(sessionId) ?? [];
       list.push(done);
       waiters.set(sessionId, list);
@@ -799,20 +909,41 @@ class TurnLeaseStore {
 }
 
 /** 单轮停止请求登记（session → 本轮 replyId；单副本进程内，多副本阶段换共享存储）。 */
+/**
+ * 跨副本停止请求（AF turn_stop 表）：任意副本受理（写行），属主副本的 stop watcher 轮询
+ * 派发（turn-stop-design §9 建议 1，PR #203——B 直发 stop 必须中断 A 上的流）。
+ */
 class TurnStopStore {
-  #requests = new Map();
-
-  request(sessionId, replyId) {
-    this.#requests.set(sessionId, replyId);
+  constructor(pool) {
+    this.pool = pool;
   }
 
-  find(sessionId) {
-    return this.#requests.get(sessionId) ?? null;
+  async request(sessionId, replyId, requestedBy = null) {
+    await this.pool.query(
+      'INSERT INTO turn_stop (session_id, reply_id, requested_by) VALUES (?, ?, ?) '
+      + 'ON DUPLICATE KEY UPDATE reply_id = VALUES(reply_id), requested_by = VALUES(requested_by), requested_at = NOW(3)',
+      [sessionId, replyId, requestedBy]).catch((err) => console.warn(`TurnStopStore: request failed for ${sessionId}: ${err?.message ?? err}`));
   }
 
-  /** 消费本轮停止请求（replyId 栅栏：不匹配的行走不掉）。 */
-  consume(sessionId, replyId) {
-    if (this.#requests.get(sessionId) === replyId) this.#requests.delete(sessionId);
+  /** 属主轮询：本 turn 的停止请求行（无 → null）。 */
+  async find(sessionId, replyId) {
+    try {
+      const [rows] = await this.pool.query(
+        'SELECT reply_id FROM turn_stop WHERE session_id = ? AND reply_id = ? LIMIT 1', [sessionId, replyId]);
+      return rows[0] ? rows[0].reply_id : null;
+    } catch (err) {
+      console.warn(`TurnStopStore: find failed for ${sessionId}: ${err?.message ?? err}`);
+      return null;
+    }
+  }
+
+  /** 消费本轮停止请求（replyId 栅栏：不匹配的行走不掉；终态收尾删除行）。 */
+  async consume(sessionId, replyId) {
+    try {
+      await this.pool.query('DELETE FROM turn_stop WHERE session_id = ? AND reply_id = ?', [sessionId, replyId]);
+    } catch (err) {
+      console.warn(`TurnStopStore: consume failed for ${sessionId}: ${err?.message ?? err}`);
+    }
   }
 }
 
@@ -877,8 +1008,10 @@ class OafServerService extends Service {
     /** 用户 L4 技能 / 包内技能开关（/skills/users·available·parse-refs·manage） */
     this.userSkillStore = undefined;
     this.skillStateStore = undefined;
-    this.lease = new TurnLeaseStore();
-    this.stops = new TurnStopStore();
+    /** 跨副本 turn 租约（init 里随 pool 构造；AF TurnLeaseStore 配置：TTL 60s / 续租 20s） */
+    this.lease = undefined;
+    /** 跨副本停止请求（init 里随 pool 构造；AF turn_stop 表） */
+    this.stops = undefined;
     this.runtimes = new Map();
     /** 已投影、正在二次派发的请求对象（llm/stream 重入放行标记） */
     this.projectedRequests = new WeakSet();
@@ -927,6 +1060,12 @@ class OafServerService extends Service {
     await ensureDatabase(poolOpts);
     this.pool = createPool(poolOpts);
     await migrate(this.pool, MIGRATIONS, 'oaf_schema_version_oaf_server');
+    // AF TurnLeaseStore 配置（AgentScopeConfig）：TTL 60s / 续租 20s（AGENT_CLEANUP_TURN_LEASE_*）
+    this.lease = new TurnLeaseStore(this.pool, {
+      ttlSeconds: Number(process.env.AGENT_CLEANUP_TURN_LEASE_TTL_SECONDS ?? 60),
+      renewIntervalSeconds: Number(process.env.AGENT_CLEANUP_TURN_LEASE_RENEW_SECONDS ?? 20),
+    });
+    this.stops = new TurnStopStore(this.pool);
     this.store = new SessionStore(this.pool);
     this.archive = new SessionMessageStore(this.pool);
     this.audit = new ToolAuditStore(this.pool);
@@ -1027,7 +1166,7 @@ class OafServerService extends Service {
 
   /** 租约是否被持有 + 终止探测（tailer/status 共用；入参可用已取好的快照，避免重复查询）。 */
   async probe(sessionId, latest = undefined, hasPendingConfirm = undefined) {
-    const held = this.lease.isHeld(sessionId);
+    const held = await this.lease.isHeld(sessionId);
     const latestEvent = latest === undefined ? await this.eventStore.findLatest(sessionId) : latest;
     const pending = hasPendingConfirm ?? ((await this.pendingConfirmOf(sessionId).catch(() => null)) != null);
     return probeTurn({ latest: latestEvent, hasPendingConfirm: pending, leaseHeld: held });
@@ -1858,10 +1997,10 @@ class OafServerService extends Service {
 
   /** 停止监视（AF TurnStopWatcher 的属主副本轮询）：运行中的 turn 命中停止行 → SDK 按会话 interrupt。 */
   installStopWatcher() {
-    const tick = () => {
+    const tick = async () => {
       for (const rt of this.runtimes.values()) {
         if (!rt.turnOpen || rt.asking || !rt.turnId) continue;
-        if (this.stops.find(rt.sessionId) !== rt.turnId) continue;
+        if (await this.stops.find(rt.sessionId, rt.turnId) !== rt.turnId) continue;
         rt.stopRequested = true;
     // 被用户停止的 turn 收尾不发兜底小结（AF StageProgressTracker.stopped）
     if (rt.turnState) rt.turnState.stopped = true;
@@ -1985,14 +2124,19 @@ class OafServerService extends Service {
     // 放锁前先圈定本轮的流：放锁后排队中的下一轮即可开跑并登记它的流，不能被这里迟到关掉
     const writers = [...rt.writers];
     await (rt.writeChain ?? Promise.resolve());
+    // 跨副本屏障：会话日志的 append 是异步批量落库，放锁前等本副本写链排空——
+    // 其他副本 resume 读到的才是完整日志（R8：预置轮回答在 B 副本丢失的根因）
+    await this.ctx.sessionPersistence.settle?.(rt.sessionId).catch?.(() => {});
+    // 工具审计同步落库（异步批量 flush 的 100ms 窗口会让关流后立即查询的监控面看到空计数）
+    await this.audit?.flush();
     await this.eventStore.finishTurn(rt.sessionId).catch((err) => console.error('[oaf-server] finishTurn:', err));
     // 会话消息轨先于放锁刷完：流收尾后立刻读 history，归档行须已齐（否则整段只是 state 尾部）
     await this.flushArchive(rt);
     rt.callNodes.clear();
-    this.stops.consume(rt.sessionId, rt.turnId);
+    await this.stops.consume(rt.sessionId, rt.turnId);
     // 意图行先于放锁清理：否则放锁后的一瞬 /status 会把「意图仍在」读成排队中的 working
     await this.intent.clear(rt.sessionId, rt.turnId);
-    this.lease.release(rt.sessionId, rt.leaseToken);
+    await this.lease.release(rt.sessionId, rt.leaseToken);
     rt.leaseToken = null;
     for (const w of writers) {
       w.end();
@@ -2160,7 +2304,7 @@ class OafServerService extends Service {
     const sessionId = rt.sessionId;
     // 每轮都先登记意图再抢锁：既覆盖「排队中刷新」，也顺手清掉上一轮遗留的 FAILED 行
     if (registerIntent) await this.intent.register(sessionId, replyId, TURN_INTENT_TTL_MS);
-    let token = this.lease.tryAcquire(sessionId);
+    let token = await this.lease.tryAcquire(sessionId);
     const deadline = Date.now() + timeoutMs;
     let nextWaitingAt = Date.now();
     while (!token && Date.now() < deadline) {
@@ -2170,8 +2314,8 @@ class OafServerService extends Service {
         nextWaitingAt = now + (this.config.waitingFrameIntervalSeconds ?? 15) * 1000;
       }
       // 排队态的停止登记：命中停止行即收流，turn 不起跑、零副作用
-      if (this.stops.find(sessionId) === replyId) {
-        this.stops.consume(sessionId, replyId);
+      if (await this.stops.find(sessionId, replyId) === replyId) {
+        await this.stops.consume(sessionId, replyId);
         await this.intent.clear(sessionId, replyId);
         if (writer) {
           writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
@@ -2180,7 +2324,7 @@ class OafServerService extends Service {
         return null;
       }
       await this.lease.waitForRelease(sessionId, STOP_POLL_MS);
-      token = this.lease.tryAcquire(sessionId);
+      token = await this.lease.tryAcquire(sessionId);
     }
     if (!token) {
       const err = timeoutError ?? `turn_in_progress: session '${sessionId}' has an active turn and queue timeout reached`;
@@ -2193,9 +2337,9 @@ class OafServerService extends Service {
       return null;
     }
     // 停止请求落在「末次检查之后～本拍 tryAcquire 得手」的竞态窗口内：放下刚到手的租约，同样取消
-    if (this.stops.find(sessionId) === replyId) {
-      this.stops.consume(sessionId, replyId);
-      this.lease.release(sessionId, token);
+    if (await this.stops.find(sessionId, replyId) === replyId) {
+      await this.stops.consume(sessionId, replyId);
+      await this.lease.release(sessionId, token);
       await this.intent.clear(sessionId, replyId);
       if (writer) {
         writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
@@ -2233,7 +2377,7 @@ class OafServerService extends Service {
 
     // ASKING 预检（issue #47/#48）：挂起会话不接受新 turn。放在抢到租约之后——与 confirm 恢复 turn 互斥
     if ((await this.pendingConfirmOf(sessionId).catch(() => null)) != null) {
-      this.lease.release(sessionId, token);
+      await this.lease.release(sessionId, token);
       await this.intent.clear(sessionId, replyId);
       const err = `turn_pending_confirm: session '${sessionId}' is in ASKING state (waiting for tool approval); `
         + 'approve or deny the pending tool call before sending new messages';
@@ -2287,7 +2431,7 @@ class OafServerService extends Service {
         writer.control(controlFrames.error(errText, sessionId));
         writer.end();
       }
-      this.lease.release(sessionId, token);
+      await this.lease.release(sessionId, token);
       rt.leaseToken = null;
       return { ok: false, rt, error: errText };
     }
@@ -2295,6 +2439,9 @@ class OafServerService extends Service {
 
   async attachAgent(rt) {
     if (rt.agent) return rt.agent;
+    // 跨副本恢复前提：另一副本刚写完的会话日志必须先落盘（session/event → append 即发即忘），
+    // 否则 resume 打开的是缺尾快照（R8：预置轮的 assistant 回答在 B 副本丢失）
+    await this.ctx.sessionPersistence.settle?.(rt.sessionId).catch?.(() => {});
     const cwd = await this.workspaceFor(rt.sessionId);
     const persisted = await this.ctx.sessionPersistence.stat(rt.sessionId).catch(() => undefined);
     const model = this.config.systemModel || process.env.LLM_MODEL_ID;
@@ -2385,6 +2532,7 @@ class OafServerService extends Service {
         ]);
         // 挂起段收尾：关流 + 清意图 + 放锁（confirm 恢复时重新抢锁，与其它 turn 互斥）
         await this.endTurn(rt);
+        this.watchConfirmDecision(rt);
         const decision = await new Promise((resolve) => {
           this.askPending.set(callId, { resolve: resolve, sessionId, toolName });
         });
@@ -2482,6 +2630,69 @@ class OafServerService extends Service {
     );
     if (upd.affectedRows === 0) return { error: 'confirm_already_consumed', status: 409 };
     return { ok: true, row, decision };
+  }
+
+  /** Redis 决策键（多副本确认中继；前缀与事件流同源）。 */
+  confirmDecisionKey(sessionId) {
+    return `${this.redis?.prefix ?? ''}sess:${sessionId}:confirm-decision`;
+  }
+
+  /** 决策写中继（执行副本不在本机时由赢家写入；600s 过期兜底）。 */
+  async publishConfirmDecision(sessionId, decision) {
+    const conn = this.redis?.conn;
+    if (!conn) return;
+    await conn.cmd('SET', this.confirmDecisionKey(sessionId), decision, 'EX', '600');
+  }
+
+  /** 轮询消费中继决策（挂起副本侧；读到即本地恢复并删除键）。 */
+  watchConfirmDecision(rt) {
+    const conn = this.redis?.conn;
+    if (!conn) return;
+    const key = this.confirmDecisionKey(rt.sessionId);
+    const timer = setInterval(async () => {
+      try {
+        const value = await conn.cmd('GET', key);
+        if (value == null || value === '') return;
+        clearInterval(timer);
+        await conn.cmd('DEL', key);
+        await this.resumeTurn(rt, value, null);
+      } catch (err) {
+        console.warn(`[oaf-server] confirm decision relay poll failed: ${err?.message ?? err}`);
+      }
+    }, 700);
+    timer.unref?.();
+  }
+
+  /** 会话收敛轮询（多副本确认响应者：等执行副本的恢复 turn 收敛；上限 120s）。 */
+  async waitForSessionConverged(sessionId, timeoutMs = 120_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(500);
+      const state = await this.statusStateOf(sessionId).catch(() => null);
+      if (state != null && state !== 'working') return true;
+    }
+    return false;
+  }
+
+  /** 轻量状态查询（复用 handleStatus 的推导链；异常返回 null）。 */
+  async statusStateOf(sessionId) {
+    const pendingConfirm = await this.pendingConfirmOf(sessionId).catch(() => null);
+    const intent = await this.intent.find(sessionId);
+    const latestEvent = await this.eventStore.findLatest(sessionId).catch(() => null);
+    const leaseHeld = await this.lease.isHeld(sessionId);
+    const { state } = deriveStatus({ pendingConfirm, intent, latestEvent, leaseHeld });
+    return state;
+  }
+
+  /** 会话最近一条助手文本（多副本响应者的 body 回填；读不到为 ''）。 */
+  async lastAssistantTextOf(sessionId) {
+    try {
+      const history = await this.buildHistory(sessionId, { includeArchived: false });
+      for (const m of [...history.messages].reverse()) {
+        if (m.role === 'assistant') return m.content;
+      }
+    } catch { /* 读不到为空 */ }
+    return '';
   }
 
   /** 恢复挂起的审批应答。 */
@@ -3294,12 +3505,12 @@ class OafServerService extends Service {
         message: 'Session event store is temporarily unavailable',
       });
     }
-    const leaseHeld = this.lease.isHeld(sessionId);
+    const leaseHeld = await this.lease.isHeld(sessionId);
     const { state, replyId, error } = deriveStatus({ pendingConfirm, intent, latestEvent, leaseHeld });
 
     let stopping = false;
     if (state === 'working') {
-      const stopReplyId = this.stops.find(sessionId);
+      const stopReplyId = replyId !== '' ? await this.stops.find(sessionId, replyId) : null;
       if (stopReplyId != null) {
         const activeEventReplyId = leaseHeld && latestEvent != null && !isTerminalType(latestEvent.type)
           && latestEvent.replyId != null
@@ -3338,7 +3549,8 @@ class OafServerService extends Service {
       });
     }
     let target = null;
-    if (this.lease.isHeld(sessionId)) {
+    // AF isHeldStrict：跨副本语义 = turn_lease 表的有效行（expires_at > NOW）
+    if (await this.lease.isHeld(sessionId)) {
       // ② 执行中：用最新非终态事件的 replyId 定位本轮 turn
       const latest = await this.eventStore.findLatestStrict(sessionId).catch(() => null);
       if (latest != null && !isTerminalType(latest.type) && latest.replyId) target = latest.replyId;
@@ -3365,7 +3577,7 @@ class OafServerService extends Service {
         });
       }
     }
-    this.stops.request(sessionId, target);
+    await this.stops.request(sessionId, target, requesterOf(req));
     console.info(`[turn-stop] requested: sid=${sessionId}, rid=${target}`);
     sendJson(res, 202, { session_id: sessionId, reply_id: target, state: 'stopping' });
   }
@@ -3607,7 +3819,13 @@ class OafServerService extends Service {
     if (verdict.error) return sendJson(res, verdict.status, { error: verdict.error });
     const rt = this.runtimeOf(sessionId);
     if (!rt.asking) {
-      return sendJson(res, 404, { error: 'confirm_context_not_found', message: OafServerService.CONFIRM_CONTEXT_EXPIRED });
+      // 挂起不在本副本（多副本）：决策写 Redis 中继，执行副本轮询消费后本地恢复（AF 的
+      // 确认上下文共享 + 恢复语义）；本响应轮询会话收敛后返回 200（R5 的跨副本赢家形态）
+      await this.publishConfirmDecision(sessionId, verdict.decision);
+      const converged = await this.waitForSessionConverged(sessionId);
+      return sendJson(res, converged ? 200 : 200, {
+        response: converged ? this.lastAssistantTextOf(sessionId) ?? '' : '', thread_id: sessionId,
+      });
     }
     const token = await this.resumeTurn(rt, verdict.decision, null);
     if (!token) {
@@ -3618,7 +3836,8 @@ class OafServerService extends Service {
     }
     // 同步确认：等 turn 收敛，返回最终回复
     const deadline = Date.now() + 120_000;
-    while (rt.turnOpen && Date.now() < deadline) await sleep(300);
+    // 等到 endTurn 全部收尾（租约释放置 leaseToken=null），而非仅 turnOpen 翻转
+    while ((rt.turnOpen || rt.leaseToken != null) && Date.now() < deadline) await sleep(300);
     sendJson(res, 200, { response: rt.lastAssistantText ?? '', thread_id: sessionId });
   }
 

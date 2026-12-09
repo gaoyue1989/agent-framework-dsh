@@ -234,14 +234,29 @@ export class MySqlSessionPersistence extends SessionPersistence {
 
   async appendBatch(id, batch, signal) {
     signal?.throwIfAborted?.();
-    await withTxn(this.pool, async (conn) => {
-      for (const event of batch) {
-        await conn.query(
-          'INSERT INTO dsh_session_log (session_id, seq, event) VALUES (?, ?, ?)',
-          [id, event.seq, JSON.stringify(event)],
-        );
+    // 跨副本竞态：调用方基于自己读到的快照算 seq；另一副本先写后本批 seq 会撞 PK。
+    // 冲突 → 重读当前 max(seq) 把整批平移到尾部再试（保序无空洞；有限次）。
+    let shift = 0;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await withTxn(this.pool, async (conn) => {
+          for (const event of batch) {
+            await conn.query(
+              'INSERT INTO dsh_session_log (session_id, seq, event) VALUES (?, ?, ?)',
+              [id, event.seq + shift, JSON.stringify(event)],
+            );
+          }
+        });
+        return;
+      } catch (err) {
+        if (err?.code !== 'ER_DUP_ENTRY' || attempt === 3) throw err;
+        const [rows] = await this.pool.query(
+          'SELECT COALESCE(MAX(seq), -1) AS max_seq FROM dsh_session_log WHERE session_id = ?', [id]);
+        const maxSeq = Number(rows[0]?.max_seq ?? -1);
+        shift = maxSeq + 1 - batch[0].seq;
+        if (!(shift > 0)) throw err;
       }
-    });
+    }
   }
 
   async create(header, options = {}) {
