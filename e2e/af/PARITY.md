@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T01:55:58.971Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T02:31:27.147Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 86　❌ 35　🚫 3　⏭️ 6　⬜ 95**
+**合计 225 例：✅ 93　❌ 28　🚫 3　⏭️ 6　⬜ 95**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**86 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**93 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -117,17 +117,17 @@
 | X4 | X4 /metadata includeDetails endpoints 前缀化 + base_url | ✅ |  |
 | X5 | X5 对照组：无头时 endpoints 根路径且无 base_url 键 | ✅ |  |
 
-## api-models（✅ 0 / ❌ 7 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 7）
+## api-models（✅ 7 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 7）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| MOD1 | MOD1 托管模型 CRUD、掩码、禁用过滤与系统模型只读 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD2 | MOD2 模型连接测试使用目标配置，失败返回 502 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD3 | MOD3 会话 PATCH 切换模型并影响下一轮真实 LLM 请求 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD4 | MOD4 新采样参数契约：provider 枚举/effort 格式/penalty 范围 400 与回显三态 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD5 | MOD5 系统模型视图：env 缺省下 provider 默认值与采样参数 null 归一 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD6 | MOD6 托管模型方言矩阵：采样参数在 LLM 请求体中的实际落点 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| MOD7 | MOD7 env 路径大写 provider 归一：VLLM 注入落 vllm 方言分支而非 openai 兜底 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| MOD1 | MOD1 托管模型 CRUD、掩码、禁用过滤与系统模型只读 | ✅ |  |
+| MOD2 | MOD2 模型连接测试使用目标配置，失败返回 502 | ✅ |  |
+| MOD3 | MOD3 会话 PATCH 切换模型并影响下一轮真实 LLM 请求 | ✅ |  |
+| MOD4 | MOD4 新采样参数契约：provider 枚举/effort 格式/penalty 范围 400 与回显三态 | ✅ |  |
+| MOD5 | MOD5 系统模型视图：env 缺省下 provider 默认值与采样参数 null 归一 | ✅ |  |
+| MOD6 | MOD6 托管模型方言矩阵：采样参数在 LLM 请求体中的实际落点 | ✅ |  |
+| MOD7 | MOD7 env 路径大写 provider 归一：VLLM 注入落 vllm 方言分支而非 openai 兜底 | ✅ |  |
 
 ## api-multi（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 8，共 8）
 
@@ -286,8 +286,8 @@
 | U10 | U10 附件上传对话（UI 面） | ❌ | TimeoutError: locator.setInputFiles: Timeout 15000ms exceeded. |
 | U11 | U11 文件交付下载卡片与历史回放 | ⏭️ | 上游 skip/fixme |
 | U13 | U13 OAF 打包下载卡片（实时渲染 + 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U14 | U14 会话模型切换：下拉选择→绑定生效→切会话恢复→新建重置 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ❌ | Error: {"error":"not_found","message":"请求的资源不存在: models"} |
+| U14 | U14 会话模型切换：下拉选择→绑定生效→切会话恢复→新建重置 | ❌ | TimeoutError: locator.click: Timeout 15000ms exceeded. |
+| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ❌ | TimeoutError: locator.click: Timeout 15000ms exceeded. |
 | U15 | U15 压缩分隔条历史回放（归档合并视图渲染） | ❌ | TimeoutError: locator.waitFor: Timeout 30000ms exceeded. |
 | U16 | U16 分段渲染顺序（开场文本先于工具组：实时流 + blocks 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
 | U17 | U17 /debug-agui/ 页面启动冒烟：无脚本错误，入口 JS/CSS 资源齐全且全部 200 | ✅ |  |

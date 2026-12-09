@@ -107,6 +107,9 @@ importers:
       '@oaf/oaf-contract':
         specifier: workspace:*
         version: link:../oaf-contract
+      '@oaf/oaf-llm':
+        specifier: workspace:*
+        version: link:../oaf-llm
       '@oaf/oaf-loader':
         specifier: workspace:*
         version: link:../oaf-loader

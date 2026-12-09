@@ -24,6 +24,7 @@
     "@deepseek-ai/schemastery": "~3.18.4",
     "@oaf/oaf-common": "workspace:*",
     "@oaf/oaf-contract": "workspace:*",
+    "@oaf/oaf-llm": "workspace:*",
     "@oaf/oaf-loader": "workspace:*"
   }
 }

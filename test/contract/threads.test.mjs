@@ -224,6 +224,10 @@ test('PATCH：title 非空白才写（回显请求原值的字符串形态，不
   const svc = stub(pool);
   svc.ownedBy = async () => true;
   svc.runtimes.set('s1', {});
+  svc.modelCatalog = {
+    validateSelectable: async (id) => (['', 'system', 'm-1', 'm-default'].includes(String(id).trim()) ? null
+      : (id === 'm-disabled' ? 'model_disabled' : 'unknown_model')),
+  };
   const patch = async (body, sid = 's1') => {
     const r = fakeRes();
     await svc.handlePatchThread({ url: `/threads/${sid}`, method: 'PATCH', headers: {}, [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify(body)); } }, r, sid);
@@ -241,21 +245,23 @@ test('PATCH：title 非空白才写（回显请求原值的字符串形态，不
     [code, body] = await patch({ title: '   ' });
     assert.deepEqual([code, body.title], [200, '   ']);
     assert.equal(pool.calls.some((c) => c.sql.startsWith('UPDATE session_user SET title')), false);
-    // model：system / 空 → 清除；默认模型 → 不绑定；其他 → 400 unknown_model（不落库）
+    // model：system / 空 → 清除（AF isSystemSelection）；托管名照存（无 env 同名清除特判）
     pool.calls.length = 0;
     [code, body] = await patch({ model: ' system ' });
     assert.deepEqual([code, body.model], [200, '']);
     assert.deepEqual(pool.calls[0].params, ['', 's1']);
-    [code, body] = await patch({ model: 'm-default' });
-    assert.deepEqual([code, body.model], [200, '']);
+    [code, body] = await patch({ model: 'm-1' });
+    assert.deepEqual([code, body.model], [200, 'm-1'], '托管模型名直接绑定（AF 无 env 同名清除）');
     pool.calls.length = 0;
     [code, body] = await patch({ model: 'm-other' });
     assert.deepEqual([code, body], [400, { error: 'unknown_model', message: 'unknown_model: m-other' }]);
     assert.equal(pool.calls.length, 0, '被拒的模型不写库');
+    [code, body] = await patch({ model: 'm-disabled' });
+    assert.deepEqual([code, body], [400, { error: 'model_disabled', message: 'model_disabled: m-disabled' }]);
     // 两者同时给：先写标题再写模型
     pool.calls.length = 0;
     [code, body] = await patch({ title: 123, model: 'm-default' });
-    assert.deepEqual([code, body], [200, { session_id: 's1', title: '123', model: '' }], '数字标题按 Jackson 的字符串强制转换回显');
+    assert.deepEqual([code, body], [200, { session_id: 's1', title: '123', model: 'm-default' }], '数字标题按 Jackson 的字符串强制转换回显');
     assert.deepEqual(pool.calls.map((c) => c.sql.replace(/title = \?.*$/, 'title = …').replace(/model = \?.*$/, 'model = …')),
       ['UPDATE session_user SET title = …', 'UPDATE session_user SET model = …']);
     // PATCH 打向未知会话：补建占位行，照常 200

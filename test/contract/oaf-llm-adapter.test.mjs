@@ -10,7 +10,7 @@ import { dialectFromEnv, systemRouteFromEnv } from '../../packages/oaf-llm/lib/i
 
 const route = (extra = {}) => ({
   provider: 'oaf-system', displayName: 'oaf-system', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'sk-test-1234',
-  models: ['e2e-mock-model'], temperature: 0.3, maxTokens: 16384, extra: {}, ...extra,
+  models: ['e2e-mock-model'], temperature: 0.3, maxTokens: 16384, dialect: 'openai', extra: {}, ...extra,
 });
 const adapterFor = (r) => new AfOpenAiAdapter({ routes: () => new Map([['oaf-system', r]]) });
 const sse = (payloads) => payloads.map((p) => `data: ${typeof p === 'string' ? p : JSON.stringify(p)}\n\n`).join('');
@@ -180,7 +180,7 @@ test('LLM_* 契约：系统模型路由与方言映射（ChatModelFactory.applyD
   const base = { LLM_BASE_URL: 'http://127.0.0.1:18081/v1', LLM_API_KEY: 'k', LLM_MODEL_ID: 'e2e-mock-model' };
   assert.deepEqual(systemRouteFromEnv('oaf-system', base), {
     provider: 'oaf-system', displayName: 'oaf-system', baseUrl: 'http://127.0.0.1:18081/v1', apiKey: 'k', models: ['e2e-mock-model'],
-    contextWindow: undefined, temperature: 0.3, maxTokens: 16384, extra: {}, timeouts: { headersMs: 180_000, idleMs: 120_000 },
+    contextWindow: undefined, temperature: 0.3, maxTokens: 16384, dialect: 'openai', extra: {}, timeouts: { headersMs: 180_000, idleMs: 120_000 },
   });
   assert.equal(systemRouteFromEnv('oaf-system', { ...base, LLM_CONTEXT_LENGTH: '64000', LLM_TIMEOUT: '30' }).contextWindow, 64000);
   assert.equal(systemRouteFromEnv('oaf-system', { ...base, LLM_TIMEOUT: '30' }).timeouts.idleMs, 30_000);

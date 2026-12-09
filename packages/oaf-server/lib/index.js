@@ -29,6 +29,8 @@ import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
 import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedHeaders } from '@oaf/oaf-loader/mcp-headers';
 import { directMcpToolCall } from '@oaf/oaf-loader';
+import { buildChatUrl } from '@oaf/oaf-llm/openai-wire';
+import { managedRouteFromConfig } from '@oaf/oaf-llm';
 import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
@@ -53,13 +55,15 @@ import { SessionCleanupService } from './session-cleanup.js';
 import { ToolAuditStore } from './tool-audit.js';
 import { MonitorService } from './monitor.js';
 import { UiContextStore, validateUpsertBody } from './ui-context.js';
+import { ModelCatalog, ModelConfigStore, SYSTEM_MODEL_ID, blankToNull, isSystemSelection, maskKey, normEffort, normKey,
+  validateLengths, validateSamplingParams } from './model-catalog.js';
 import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
 
 export const name = 'oaf-server';
 /** 服务依赖：webserver（路由）+ agents（协议驱动）+ sessionPersistence（resume/history）+ oafLoader（包元数据）+ oafTools（内置工具）。 */
-export const inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm'];
+export const inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm', 'oafLlm'];
 
 const MIGRATIONS = [
   {
@@ -241,6 +245,36 @@ const MIGRATIONS = [
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
     ],
   },
+  {
+    version: 11,
+    name: 'oaf-server-model-config-v11',
+    sql: [
+      // AF V1 基线同构（model_config）：托管模型 + default / fallback 行内标记（单语句原子替换）
+      `CREATE TABLE IF NOT EXISTS model_config (
+         id VARCHAR(64) NOT NULL PRIMARY KEY,
+         name VARCHAR(128) NOT NULL,
+         provider VARCHAR(32) NOT NULL DEFAULT 'openai',
+         model_id VARCHAR(128) NOT NULL,
+         base_url VARCHAR(512) NOT NULL,
+         api_key VARCHAR(512) NULL,
+         temperature DOUBLE NOT NULL DEFAULT 0.3,
+         max_tokens INT NOT NULL DEFAULT 16384,
+         timeout_seconds INT NOT NULL DEFAULT 120,
+         enable_thinking TINYINT(1) NOT NULL DEFAULT 0,
+         reasoning_effort VARCHAR(16) NULL,
+         frequency_penalty DOUBLE NULL,
+         context_length INT NOT NULL DEFAULT 0,
+         enabled TINYINT(1) NOT NULL DEFAULT 1,
+         is_default TINYINT(1) NOT NULL DEFAULT 0,
+         is_fallback TINYINT(1) NOT NULL DEFAULT 0,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+         UNIQUE KEY uk_model_name (name),
+         KEY idx_model_is_default (is_default),
+         KEY idx_model_is_fallback (is_fallback)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
 ];
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
@@ -373,6 +407,27 @@ const THREAD_ROUTES = [
   [['context', KEY], { DELETE: 'handleContextRemove' }],
   [['files', 'archive'], { GET: 'handleFileArchive' }],
 ];
+/** 系统模型配置（LLM_* env 绑定；provider 小写归一——MOD7：大写 VLLM 落 vllm 方言）。 */
+function systemLlmFromEnv() {
+  const num = (raw, dflt) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  return {
+    apiKey: normKey(process.env.LLM_API_KEY),
+    modelId: process.env.LLM_MODEL_ID ?? '',
+    baseUrl: process.env.LLM_BASE_URL ?? '',
+    provider: String(process.env.LLM_PROVIDER ?? process.env.LLM_PROVIDER_ROUTE ?? 'openai').trim(), // 视图原样回显（归一只在方言层）
+    temperature: num(process.env.LLM_TEMPERATURE, 0.7),
+    maxTokens: num(process.env.LLM_MAX_TOKENS, 4096),
+    timeout: num(process.env.LLM_TIMEOUT_SECONDS, 120),
+    // e2e 编排（application.yml ${LLM_ENABLE_THINKING:false}）：env 未导出时缺省 false（覆盖注解 @DefaultValue("true")）
+    enableThinking: !['false', '0', 'no', 'off'].includes(String(process.env.LLM_ENABLE_THINKING ?? 'false').trim().toLowerCase()),
+    contextLength: num(process.env.LLM_CONTEXT_LENGTH, 0),
+    reasoningEffort: normEffort(process.env.LLM_REASONING_EFFORT),
+    frequencyPenalty: process.env.LLM_FREQUENCY_PENALTY != null && process.env.LLM_FREQUENCY_PENALTY !== '' ? num(process.env.LLM_FREQUENCY_PENALTY, null) : null,
+  };
+}
 /** Spring 布尔 env 开关（AF FileConfig 的 uploadEnabled / downloadEnabled）；缺省开。 */
 function fileFlagEnabled(name) {
   const raw = process.env[name];
@@ -767,7 +822,7 @@ export function validateUpload(fileName, mime, size) {
  * OAF 对外面服务。
  */
 class OafServerService extends Service {
-  static inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm'];
+  static inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm', 'oafLlm'];
 
   constructor(ctx, config) {
     super(ctx, 'oafServer');
@@ -792,6 +847,8 @@ class OafServerService extends Service {
     this.monitor = undefined;
     /** UI 交互上下文（MCP Apps：ui_context 表 + /mcp/ui-context） */
     this.uiContextStore = undefined;
+    /** 模型目录（/models 管理面 + 会话模型解析） */
+    this.modelCatalog = undefined;
     this.lease = new TurnLeaseStore();
     this.stops = new TurnStopStore();
     this.runtimes = new Map();
@@ -891,6 +948,9 @@ class OafServerService extends Service {
       stageProgressEnabled: () => this.stageProgressEnabled(),
     });
     this.uiContextStore = new UiContextStore(this.pool);
+    this.modelCatalog = new ModelCatalog(new ModelConfigStore(this.pool), systemLlmFromEnv(), {
+      envFallbackModelId: process.env.LLM_FALLBACK_MODEL_ID ?? '',
+    });
   }
 
   async [Service.dispose]() {
@@ -1055,6 +1115,255 @@ class OafServerService extends Service {
       }
     }
     return out;
+  }
+
+  // ── 模型管理（AF ModelController：/models CRUD + default/fallback/test）──
+
+  /** /models 路由分发（方法不支持 → 500；未映射子路径 → 404，AF 同口径）。 */
+  async handleModels(req, res) {
+    const path = requestPath(req);
+    const sub = path.replace(/^\/models\/?/, '');
+    const segments = sub === '' ? [] : sub.split('/').map((seg) => decodeURIComponent(seg));
+    const q = new URL(req.url, 'http://x').searchParams;
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const json = (code, body) => this.json(res, code, body);
+    const bad = (message) => json(400, { error: 'invalid_config', message });
+    const notFound = (id) => json(404, { error: 'model_not_found', message: `model not found: ${id}` });
+    try {
+      // GET /models?all= —— 列表（系统首位 + default/fallback 标记）
+      if (segments.length === 0 && method === 'GET') {
+        const all = queryBool(q, 'all', false);
+        const defaultModel = await this.modelCatalog.defaultModelId();
+        const fallback = await this.modelCatalog.fallbackSelection();
+        return json(200, {
+          default_model: isSystemSelection(defaultModel) ? SYSTEM_MODEL_ID : defaultModel,
+          fallback_model: fallback.id,
+          fallback_source: fallback.source,
+          models: await this.modelCatalog.options(all),
+        });
+      }
+      // POST /models —— 新增（name/modelId/baseUrl 必填 + 长度 / 采样校验 + 重名冲突）
+      if (segments.length === 0 && method === 'POST') {
+        const body = await readJson(req);
+        const name = String(body.name ?? '').trim();
+        const modelId = String(body.modelId ?? '').trim();
+        const baseUrl = String(body.baseUrl ?? '').trim();
+        const provider = String(body.provider ?? '').trim();
+        if (name === '' || modelId === '' || baseUrl === '') return bad('name, modelId and baseUrl are required');
+        const lengthError = validateLengths(name, modelId, baseUrl, body.apiKey == null ? null : String(body.apiKey));
+        if (lengthError != null) return bad(lengthError);
+        const paramError = validateSamplingParams(body.provider == null ? null : provider, body.reasoningEffort == null ? null : String(body.reasoningEffort), body.frequencyPenalty ?? null);
+        if (paramError != null) return bad(paramError);
+        if (await this.modelCatalog.store.findByName(name) != null) {
+          return json(400, { error: 'duplicate_name', message: `model name already exists: ${name}` });
+        }
+        const cfg = {
+          id: randomUUID(),
+          name,
+          provider: provider === '' ? 'openai' : provider,
+          modelId, baseUrl,
+          apiKey: normKey(body.apiKey),
+          temperature: body.temperature ?? 0.3,
+          maxTokens: body.maxTokens ?? 16384,
+          timeoutSeconds: body.timeoutSeconds ?? 120,
+          enableThinking: body.enableThinking ?? false,
+          reasoningEffort: normEffort(body.reasoningEffort),
+          frequencyPenalty: body.frequencyPenalty ?? null,
+          contextLength: body.contextLength ?? 0,
+          enabled: body.enabled ?? true,
+          isDefault: false, isFallback: false,
+        };
+        await this.modelCatalog.store.insert(cfg);
+        return json(200, this.managedModelView(cfg));
+      }
+      // 子路径：{id} 或 {id}/{action}
+      const id = segments[0] ?? '';
+      const action = segments[1] ?? '';
+      if (segments.length === 1 && method === 'GET') {
+        if (isSystemSelection(id)) return json(200, this.systemModelView());
+        const cfg = await this.modelCatalog.store.findById(id);
+        return cfg == null ? notFound(id) : json(200, this.managedModelView(cfg));
+      }
+      if (segments.length === 1 && method === 'DELETE') {
+        if (isSystemSelection(id)) {
+          return json(400, { error: 'system_model_readonly', message: 'system model is configured via LLM_* env vars and cannot be deleted' });
+        }
+        return (await this.modelCatalog.store.deleteById(id)) ? json(200, { id, deleted: true }) : notFound(id);
+      }
+      if (segments.length === 1 && method === 'PATCH') {
+        return this.updateModel(req, res, id);
+      }
+      if (segments.length === 2 && action === 'default' && method === 'PUT') {
+        if (isSystemSelection(id)) {
+          await this.modelCatalog.store.clearDefault();
+          return json(200, { default_model: SYSTEM_MODEL_ID });
+        }
+        const cfg = await this.modelCatalog.store.findById(id);
+        if (cfg == null) return notFound(id);
+        if (!cfg.enabled) return json(400, { error: 'model_disabled', message: `disabled model cannot be set as default: ${id}` });
+        await this.modelCatalog.store.setDefault(cfg.id);
+        return json(200, { default_model: cfg.id });
+      }
+      if (segments.length === 2 && action === 'fallback' && method === 'PUT') {
+        if (isSystemSelection(id)) {
+          await this.modelCatalog.store.clearFallback();
+          const selection = await this.modelCatalog.fallbackSelection();
+          return json(200, { fallback_model: selection.id, fallback_source: selection.source });
+        }
+        const cfg = await this.modelCatalog.store.findById(id);
+        if (cfg == null) return notFound(id);
+        if (!cfg.enabled) return json(400, { error: 'model_disabled', message: `disabled model cannot be set as fallback: ${id}` });
+        await this.modelCatalog.store.setFallback(cfg.id);
+        return json(200, { fallback_model: cfg.id, fallback_source: 'db' });
+      }
+      if (segments.length === 2 && action === 'test' && method === 'POST') {
+        return this.testModel(req, res, id);
+      }
+      return sendNotFound(res, path);
+    } catch (err) {
+      // body 解析 400 / 其余 500（统一信封）
+      return sendHttpError(res, err);
+    }
+  }
+
+  /** 托管模型视图（api_key 掩码，明文不出接口；AF managedView 键序）。 */
+  managedModelView(cfg) {
+    return {
+      id: cfg.id,
+      name: cfg.name,
+      provider: cfg.provider,
+      model_id: cfg.modelId,
+      base_url: cfg.baseUrl,
+      api_key_masked: maskKey(cfg.apiKey),
+      temperature: cfg.temperature,
+      max_tokens: cfg.maxTokens,
+      timeout_seconds: cfg.timeoutSeconds,
+      enable_thinking: cfg.enableThinking,
+      reasoning_effort: blankToNull(cfg.reasoningEffort),
+      frequency_penalty: cfg.frequencyPenalty,
+      context_length: cfg.contextLength,
+      enabled: cfg.enabled,
+      is_default: cfg.isDefault || cfg.id === this.defaultModelIdCache,
+      is_fallback: cfg.isFallback,
+      source: 'managed',
+      read_only: false,
+    };
+  }
+
+  /** 系统模型视图（只读；api_key 掩码；AF systemModelView 键序）。 */
+  systemModelView() {
+    const llm = this.modelCatalog.systemLlmConfig();
+    return {
+      id: SYSTEM_MODEL_ID,
+      name: `${this.modelCatalog.systemModelId()}（系统）`,
+      provider: llm.provider,
+      model_id: llm.modelId,
+      base_url: llm.baseUrl,
+      api_key_masked: maskKey(llm.apiKey),
+      temperature: llm.temperature,
+      max_tokens: llm.maxTokens,
+      timeout_seconds: llm.timeout,
+      enable_thinking: llm.enableThinking,
+      reasoning_effort: blankToNull(llm.reasoningEffort),
+      frequency_penalty: llm.frequencyPenalty,
+      context_length: llm.contextLength,
+      enabled: true,
+      is_default: isSystemSelection(this.defaultModelIdCache ?? SYSTEM_MODEL_ID),
+      is_fallback: false,
+      source: 'system',
+      read_only: true,
+    };
+  }
+
+  /**
+   * PATCH /models/{id}（AF updateModel）：字段缺省 = 不变；apiKey 三态（缺省不变 / 空串清除 /
+   * 非空替换）；reasoningEffort 三态（缺省不变 / 空串清除 / 非空替换）；frequencyPenalty 二态；
+   * 系统模型 400 system_model_readonly；改名撞唯一 → 400 duplicate_name。
+   */
+  async updateModel(req, res, id) {
+    if (isSystemSelection(id)) {
+      return this.json(res, 400, { error: 'system_model_readonly', message: 'system model is configured via LLM_* env vars and cannot be modified' });
+    }
+    const old = await this.modelCatalog.store.findById(id);
+    if (old == null) return this.json(res, 404, { error: 'model_not_found', message: `model not found: ${id}` });
+    const body = await readJson(req);
+    const name = !isJavaBlank(body.name) ? String(body.name).trim() : old.name;
+    const modelId = !isJavaBlank(body.modelId) ? String(body.modelId).trim() : old.modelId;
+    const baseUrl = !isJavaBlank(body.baseUrl) ? String(body.baseUrl).trim() : old.baseUrl;
+    const lengthError = validateLengths(name, modelId, baseUrl, body.apiKey == null ? null : String(body.apiKey));
+    if (lengthError != null) return this.json(res, 400, { error: 'invalid_config', message: lengthError });
+    const paramError = validateSamplingParams(body.provider ?? null, body.reasoningEffort == null ? null : String(body.reasoningEffort), body.frequencyPenalty ?? null);
+    if (paramError != null) return this.json(res, 400, { error: 'invalid_config', message: paramError });
+    if (name !== old.name && (await this.modelCatalog.store.findByName(name)) != null) {
+      return this.json(res, 400, { error: 'duplicate_name', message: `model name already exists: ${name}` });
+    }
+    const cfg = {
+      ...old,
+      name,
+      modelId,
+      baseUrl,
+      provider: !isJavaBlank(body.provider) ? String(body.provider).trim() : old.provider,
+      apiKey: body.apiKey == null ? old.apiKey : normKey(body.apiKey),
+      temperature: body.temperature ?? old.temperature,
+      maxTokens: body.maxTokens ?? old.maxTokens,
+      timeoutSeconds: body.timeoutSeconds ?? old.timeoutSeconds,
+      enableThinking: body.enableThinking ?? old.enableThinking,
+      reasoningEffort: body.reasoningEffort == null ? old.reasoningEffort : normEffort(body.reasoningEffort),
+      frequencyPenalty: body.frequencyPenalty ?? old.frequencyPenalty,
+      contextLength: body.contextLength ?? old.contextLength,
+      enabled: body.enabled ?? old.enabled,
+    };
+    await this.modelCatalog.store.update(cfg);
+    this.defaultModelIdCache = await this.modelCatalog.defaultModelId();
+    return this.json(res, 200, this.managedModelView(cfg));
+  }
+
+  /**
+   * POST /models/{id}/test（AF testModel）：用目标配置（不校验 enabled）向模型发 'ping'
+   * 探测；成功 {id, ok, latency_ms, reply}，失败 502 {id, ok:false, latency_ms, error:'model_test_failed',
+   * message}；系统模型用系统配置。
+   */
+  async testModel(req, res, id) {
+    const llm = await this.modelCatalog.configForTest(id);
+    if (llm == null) return this.json(res, 404, { error: 'model_not_found', message: `model not found: ${id}` });
+    const start = Date.now();
+    try {
+      // 连通探测：目标配置直发一条 stream:true 的 ping（AF ChatModelFactory.build + UserMessage('ping')）
+      const res2 = await fetch(buildChatUrl(llm.baseUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', Authorization: `Bearer ${llm.apiKey ?? ''}` },
+        body: JSON.stringify({ model: llm.modelId, stream: true, temperature: 0, max_tokens: 16,
+          messages: [{ role: 'user', content: 'ping' }] }),
+        signal: AbortSignal.timeout((llm.timeout ?? 120) * 1000),
+      });
+      if (!res2.ok) throw new Error(`HTTP ${res2.status}`);
+      const reader = res2.body.getReader();
+      const decoder = new TextDecoder();
+      let reply = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (const line of decoder.decode(value, { stream: true }).split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const raw = line.slice(5).trim();
+          if (raw === '[DONE]') continue;
+          try {
+            const evt = JSON.parse(raw);
+            const delta = evt.choices?.[0]?.delta?.content ?? evt.choices?.[0]?.text;
+            if (typeof delta === 'string') reply += delta;
+          } catch { /* 跳过坏行 */ }
+        }
+      }
+      const latencyMs = Date.now() - start;
+      return this.json(res, 200, { id, ok: true, latency_ms: latencyMs, reply: reply.slice(0, 200) });
+    } catch (err) {
+      const latencyMs = Date.now() - start;
+      console.warn(`model test failed (id=${id}, ${latencyMs}ms): ${err?.message ?? err}`);
+      return this.json(res, 502, {
+        id, ok: false, latency_ms: latencyMs, error: 'model_test_failed',
+        message: err?.message != null ? err.message : err?.name ?? 'Error',
+      });
+    }
   }
 
   /** mcp__{server}__{tool} → { server, raw }。 */
@@ -1322,7 +1631,7 @@ class OafServerService extends Service {
       });
       return presetAnswerStream(answer);
     }
-    return this.dispatchProjected(options, projected, this.recordLlmCall(rt, projected));
+    return this.dispatchProjected(options, projected, this.recordLlmCall(rt, projected), rt);
   }
 
   /**
@@ -1330,10 +1639,18 @@ class OafServerService extends Service {
    * next(projected) 往下传的改写到不了适配器；所以按公开的 prepareCall 取同一适配器注册的流入口，
    * 用投影请求再走一遍 waterfall（projectedRequests 标记让本门面在第二遍放行）。
    */
-  dispatchProjected(options, projected, record) {
+  dispatchProjected(options, projected, record, rt = null) {
     const config = {};
     for (const key of ['provider', 'model', 'reasoningEffort', 'temperature', 'maxTokens', 'stop']) {
       if (options[key] !== undefined) config[key] = options[key];
+    }
+    // 会话绑定托管模型：覆盖 provider / model（路由已在 startTurn 挂载）。
+    // projected = { ...options }：同样覆写，适配器 stream(options) 的 routeOf 才能命中托管路由
+    if (rt?.routeName) {
+      config.provider = rt.routeName;
+      config.model = rt.routeModelId;
+      projected.provider = rt.routeName;
+      projected.model = rt.routeModelId;
     }
     return (async function* () {
       const prepared = await this.ctx.llm.prepareCall(config, options.signal);
@@ -1347,6 +1664,28 @@ class OafServerService extends Service {
   }
 
   /** 本轮模型可见的系统提示词（AF 装配口径，见 af-prompt.js）。 */
+  /**
+   * 会话生效模型解析（AF SessionModelMiddleware / ModelCatalog）：session_user.model 绑定托管
+   * 模型时挂动态路由并标记 rt.routeName/rt.routeModelId；空 / system / 模型已删除 → 系统模型
+   * （不标记）。解析失败 fail-soft 回落系统模型。
+   */
+  async resolveSessionModel(rt) {
+    delete rt.routeName;
+    delete rt.routeModelId;
+    try {
+      const bound = (await this.store.getSessionUser(rt.sessionId))?.model;
+      if (isSystemSelection(bound)) return;
+      const cfg = await this.modelCatalog.store.findById(bound);
+      if (cfg == null || !cfg.enabled) return;
+      const routeName = `managed:${cfg.id}`;
+      this.ctx.oafLlm?.upsertRoute?.(managedRouteFromConfig(routeName, cfg));
+      rt.routeName = routeName;
+      rt.routeModelId = cfg.modelId;
+    } catch (err) {
+      console.warn(`[oaf-server] 会话模型解析失败，回落系统模型: ${err?.message ?? err}`);
+    }
+  }
+
   systemPromptFor(rt, tools) {
     const loader = this.ctx.oafLoader;
     const fm = loader?.frontmatter ?? {};
@@ -1850,6 +2189,9 @@ class OafServerService extends Service {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.externalPrefix = externalPrefix;
+    // 会话生效模型解析（AF SessionModelMiddleware）：绑定托管模型 → 动态挂路由；
+    // 空 / system / 已删除 → 系统（rt.routeName 不设）
+    await this.resolveSessionModel(rt);
     // 请求级透传头（AF ChatRequestHeaders：typed attribute 随行，turn 级存活不持久化）
     rt.mcpForward = forwardHeaders ?? {};
     // MCP Apps 卡片上下文（AF UiContextInjectionHook：每次 agent 调用注入最新值）
@@ -2279,6 +2621,9 @@ class OafServerService extends Service {
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
 
+    // 模型管理（AF ModelController）：/models CRUD + default/fallback/test
+    register({ kind: 'prefix', path: '/models', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], handler: (req, res) => this.handleModels(req, res) });
+
     register({ kind: 'exact', path: '/files/upload', methods: ['POST'], handler: (req, res) => this.handleFileUpload(req, res) });
     register({ kind: 'prefix', path: '/files', methods: ['GET'], handler: (req, res) => this.handleFileDownload(req, res) });
 
@@ -2635,10 +2980,8 @@ class OafServerService extends Service {
 
     // 会话模型切换：未知/禁用模型 → 拒绝（不改变会话既有绑定）
     if (body.model != null) {
-      const requested = String(body.model).trim();
-      if (!['', 'system', process.env.LLM_MODEL_ID].includes(requested)) {
-        return this.chatError(res, sessionId, `unknown_model: ${requested}`);
-      }
+      const reject = this.modelCatalog ? await this.modelCatalog.validateSelectable(String(body.model).trim()) : null;
+      if (reject != null) return this.chatError(res, sessionId, `${reject}: ${String(body.model).trim()}`);
     }
 
     // 归属校验（issue #158 防夺主）：已存在的会话只允许归属用户继续对话；无映射行（新会话/存量）放行。
@@ -3006,11 +3349,9 @@ class OafServerService extends Service {
     let appliedModel;
     if (body.model != null) {
       const modelId = String(body.model).trim();
-      if (!['', 'system', process.env.LLM_MODEL_ID].includes(modelId)) {
-        return sendJson(res, 400, { error: 'unknown_model', message: `unknown_model: ${modelId}` });
-      }
+      const reject = this.modelCatalog ? await this.modelCatalog.validateSelectable(modelId) : null;
+      if (reject != null) return sendJson(res, 400, { error: reject, message: `${reject}: ${modelId}` });
       appliedModel = ['', 'system'].includes(modelId) ? '' : modelId;
-      if (appliedModel === process.env.LLM_MODEL_ID) appliedModel = '';
       await this.store.upsertModel(sessionId, appliedModel);
     } else {
       appliedModel = (await this.store.getSessionUser(sessionId).catch(() => undefined))?.model;

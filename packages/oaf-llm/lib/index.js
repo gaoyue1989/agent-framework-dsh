@@ -40,10 +40,22 @@ const finiteNumber = (value, fallback) => {
  * @returns {{ reasoningEffort?: string, frequencyPenalty?: number, extra: Record<string, unknown> }}
  */
 export function dialectFromEnv(env = process.env) {
-  const provider = String(env.LLM_PROVIDER ?? '').trim().toLowerCase() || 'openai';
-  const effort = String(env.LLM_REASONING_EFFORT ?? '').trim();
-  const enableThinking = truthy(env.LLM_ENABLE_THINKING, false);
-  const penalty = finiteNumber(env.LLM_FREQUENCY_PENALTY, NaN);
+  return dialectOf(
+    String(env.LLM_PROVIDER ?? '').trim().toLowerCase() || 'openai',
+    {
+      effort: String(env.LLM_REASONING_EFFORT ?? '').trim(),
+      enableThinking: truthy(env.LLM_ENABLE_THINKING, false),
+      penalty: finiteNumber(env.LLM_FREQUENCY_PENALTY, NaN),
+    },
+  );
+}
+
+/**
+ * 方言展开（sampling-params-design 的 provider 分支）：同源输入
+ * { effort, enableThinking, penalty } → { extra, frequencyPenalty, reasoningEffort }。
+ * 系统模型（LLM_* env）与托管模型（model_config 行）共用同一分支。
+ */
+export function dialectOf(provider, { effort = '', enableThinking = false, penalty = NaN } = {}) {
   const out = { extra: {} };
   if (!Number.isNaN(penalty)) out.frequencyPenalty = penalty;
   switch (provider) {
@@ -69,6 +81,35 @@ export function dialectFromEnv(env = process.env) {
 }
 
 /**
+ * 托管模型路由（model_config 行 → AfRoute；方言按 cfg.provider 展开，MOD6 矩阵的落点）。
+ * @param {string} routeName dsh 路由名（如 `managed:${id}`）
+ * @param {object} cfg 托管配置（ModelConfigStore 行的驼峰形状）
+ */
+export function managedRouteFromConfig(routeName, cfg) {
+  const provider = String(cfg.provider ?? '').trim().toLowerCase() || 'openai';
+  return {
+    provider: routeName,
+    displayName: cfg.name ?? routeName,
+    baseUrl: String(cfg.baseUrl ?? '').trim(),
+    apiKey: String(cfg.apiKey ?? ''),
+    models: [cfg.modelId],
+    contextWindow: Number(cfg.contextLength) > 0 ? Number(cfg.contextLength) : undefined,
+    temperature: Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : 0.3,
+    maxTokens: Number(cfg.maxTokens) > 0 ? Number(cfg.maxTokens) : 16384,
+    dialect: provider,
+    ...dialectOf(provider, {
+      effort: String(cfg.reasoningEffort ?? '').trim(),
+      enableThinking: cfg.enableThinking === true,
+      penalty: Number.isFinite(Number(cfg.frequencyPenalty)) ? Number(cfg.frequencyPenalty) : NaN,
+    }),
+    timeouts: {
+      headersMs: positiveInt(cfg.timeoutSeconds, 120) * 1000,
+      idleMs: positiveInt(cfg.timeoutSeconds, 120) * 1000,
+    },
+  };
+}
+
+/**
  * 系统模型路由（LLM_* 契约；application.yml 的缺省值：temperature 0.3、max-tokens 16384、timeout 120s）。
  * @param {string} provider dsh 路由名
  * @param {NodeJS.ProcessEnv} [env]
@@ -85,6 +126,7 @@ export function systemRouteFromEnv(provider, env = process.env) {
     contextWindow: positiveInt(env.LLM_CONTEXT_LENGTH, 0) || undefined,
     temperature: finiteNumber(env.LLM_TEMPERATURE, 0.3),
     maxTokens: positiveInt(env.LLM_MAX_TOKENS, 16384),
+    dialect: String(env.LLM_PROVIDER ?? '').trim().toLowerCase() || 'openai',
     ...dialectFromEnv(env),
     timeouts: {
       headersMs: positiveInt(env.AGENT_HTTP_READ_TIMEOUT_SECONDS, 180) * 1000,
@@ -113,8 +155,17 @@ class OafLlmService extends Service {
 
   async [Service.init]() {
     this.routes.set(this.config.provider, systemRouteFromEnv(this.config.provider));
+    /**
+     * 动态挂载 / 覆盖一条路由（托管模型接入：oaf-server 每轮解析会话生效模型后调用）。
+     * 新 provider 名顺带注册到 adapter（同一适配器实例）。
+     */
+    this.upsertRoute = (route) => {
+      this.routes.set(route.provider, route);
+      this.ctx.llm.registerAdapter([route.provider], this.adapter);
+    };
     // 注册随本服务的 fiber 释放
     this.ctx.llm.registerAdapter([...this.routes.keys()], this.adapter);
+
   }
 }
 

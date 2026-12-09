@@ -150,6 +150,8 @@ export class AfOpenAiAdapter extends LlmAdapter {
     try {
       const apiKey = this.apiKeyOf(route);
       const imageUrls = await this.imageUrlsOf(options.messages, signal);
+      // glm 兼容层（GLMFormatter）剥离 frequency/presence_penalty（MOD6 方言矩阵）
+      const isGlm = route.dialect === 'glm';
       const body = buildChatRequest({
         model: options.model,
         messages: convertMessages(options.messages ?? [], { names: options.oafNames, imageUrls, system: options.system }),
@@ -157,7 +159,7 @@ export class AfOpenAiAdapter extends LlmAdapter {
         // GenerateOptions.mergeOptions：调用方给的采样项优先，缺省回落到模型配置（LLM_* 契约）
         temperature: options.temperature ?? route.temperature,
         maxTokens: options.maxTokens ?? route.maxTokens,
-        frequencyPenalty: route.frequencyPenalty,
+        frequencyPenalty: isGlm ? undefined : route.frequencyPenalty,
         reasoningEffort: options.reasoningEffort ?? route.reasoningEffort,
         stop: options.stop,
       }, { extra: route.extra });
