@@ -107,6 +107,9 @@ importers:
       '@oaf/oaf-contract':
         specifier: workspace:*
         version: link:../oaf-contract
+      '@oaf/oaf-loader':
+        specifier: workspace:*
+        version: link:../oaf-loader
 
   packages/oaf-tools:
     dependencies:
@@ -137,12 +140,12 @@ importers:
       '@oaf/oaf-common':
         specifier: workspace:*
         version: link:../../packages/oaf-common
-      '@oaf/oaf-loader':
-        specifier: workspace:*
-        version: link:../../packages/oaf-loader
       '@oaf/oaf-llm':
         specifier: workspace:*
         version: link:../../packages/oaf-llm
+      '@oaf/oaf-loader':
+        specifier: workspace:*
+        version: link:../../packages/oaf-loader
       '@oaf/oaf-mysql-persistence':
         specifier: workspace:*
         version: link:../../packages/oaf-mysql-persistence

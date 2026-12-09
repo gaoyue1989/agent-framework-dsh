@@ -23,6 +23,7 @@
     "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
     "@deepseek-ai/schemastery": "~3.18.4",
     "@oaf/oaf-common": "workspace:*",
-    "@oaf/oaf-contract": "workspace:*"
+    "@oaf/oaf-contract": "workspace:*",
+    "@oaf/oaf-loader": "workspace:*"
   }
 }

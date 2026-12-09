@@ -13,6 +13,7 @@ import z from '@deepseek-ai/schemastery';
 import yaml from 'js-yaml';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import * as McpClient from '@deepseek-ai/dsh-mcp-client';
+import { parseUserHeaderRule } from './mcp-headers.js';
 
 /** Cordis 插件名（Loader 诊断用）。 */
 export const name = 'oaf-loader';
@@ -112,10 +113,8 @@ export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
       if (!uiMap[tool]) uiMap[tool] = typeof ref === 'string' ? ref : String(ref?.resource_uri ?? ref?.resourceUri ?? '');
     }
   }
-  const uh = oafConfig?.userHeaders;
-  const userHeaders = uh?.headers && typeof uh.headers === 'object'
-    ? { headers: { ...uh.headers }, onMissing: String(uh['on-missing'] ?? uh.onMissing ?? 'deny') }
-    : null;
+  // userHeaders 双通道统一解析（headers / arguments 两节；AF parseUserHeaderRule 同口径）
+  const userHeaders = parseUserHeaderRule(oafConfig?.userHeaders);
   return {
     server: String(oafConfig?.server ?? ''),
     vendor: String(oafConfig?.vendor ?? ''),
@@ -130,7 +129,31 @@ export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
     /** 结果直返的工具（config.yaml direct_return.tools）：输出直接呈现给用户，本轮不再调模型 */
     directReturn: new Set((Array.isArray(oafConfig?.direct_return?.tools) ? oafConfig.direct_return.tools : []).map(String)),
     userHeaders,
+    /** 连接静态凭据（config connection.headers；AF auth.token——仅发现/连接，调用期被用户级值覆盖） */
+    staticHeaders: oafConfig?.connection?.headers && typeof oafConfig.connection.headers === 'object' ? { ...oafConfig.connection.headers } : {},
+    /** 卡片资源 CSP 域名白名单（config ui.csp.connectDomains / resourceDomains；AF UiCsp） */
+    uiCsp: {
+      connectDomains: Array.isArray(oafConfig?.ui?.csp?.connectDomains) ? oafConfig.ui.csp.connectDomains.map(String) : [],
+      resourceDomains: Array.isArray(oafConfig?.ui?.csp?.resourceDomains) ? oafConfig.ui.csp.resourceDomains.map(String) : [],
+    },
   };
+}
+
+/**
+ * 全部 server 声明的透传头名并集（getForwardHeaderNames）：chat 入口捕获名单。
+ * 已 lowercase、已过解析期 denylist（parseUserHeaderRule 剔除非法取值源时同步）。
+ */
+export function collectForwardHeaderNames(mcpMeta) {
+  const names = new Set();
+  for (const meta of mcpMeta.values()) {
+    // headers 与 arguments 两节均可声明 reqHeader:*（AF getForwardHeaderNames 同口径）
+    for (const section of [meta?.userHeaders?.headers, meta?.userHeaders?.arguments]) {
+      for (const metaKey of Object.values(section ?? {})) {
+        if (String(metaKey).startsWith('reqHeader:')) names.add(String(metaKey).slice('reqHeader:'.length));
+      }
+    }
+  }
+  return names;
 }
 
 /**
@@ -143,7 +166,64 @@ export async function directMcpToolCall(url, rawName, args, { dynamicHeaders = {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
     ...staticHeaders,
-    ...dynamicHeaders,
+  };
+  // tools/call 段才带用户级动态头（AF：静态 header 仅用于连接初始化与 tools/list 发现）
+  const callHeaders = { ...baseHeaders, ...dynamicHeaders };
+  const call = async (payload, headers = baseHeaders) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const sid = res.headers.get('mcp-session-id');
+    const ct = res.headers.get('content-type') ?? '';
+    const text = await res.text();
+    let json;
+    if (ct.includes('text/event-stream')) {
+      for (const line of text.split('\n')) {
+        if (line.startsWith('data:')) {
+          try {
+            const evt = JSON.parse(line.slice(5).trim());
+            if (evt.id !== undefined || evt.result || evt.error) { json = evt; break; }
+          } catch { /* 跳过坏行 */ }
+        }
+      }
+    } else {
+      try { json = JSON.parse(text); } catch { /* 下面统一报错 */ }
+    }
+    if (!json) throw new Error(`MCP 响应不可解析（http ${res.status}）`);
+    return { json, sid };
+  };
+  const init = await call({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'oaf-runtime', version: '1.0.0' } },
+  });
+  if (init.json.error) throw new Error(`MCP initialize 失败: ${init.json.error.message ?? ''}`);
+  const sessionHeaders = init.sid ? { 'Mcp-Session-Id': init.sid } : {};
+  await fetch(url, {
+    method: 'POST',
+    headers: { ...baseHeaders, ...sessionHeaders },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    signal: AbortSignal.timeout(timeoutMs),
+  }).catch(() => {});
+  const result = await call({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: rawName, arguments: args ?? {}, ...(meta ? { _meta: meta } : {}) },
+  }, { ...callHeaders, ...sessionHeaders });
+  if (result.json.error) throw new Error(`MCP tools/call 失败: ${result.json.error.message ?? ''}`);
+  return result.json.result;
+}
+
+/**
+ * 直连 MCP streamable-http 资源读取（MCP Apps UI 资源代理）：
+ * initialize → initialized → resources/read（params {uri}），静态凭据走连接段。
+ */
+export async function directMcpResourceRead(url, uri, { staticHeaders = {}, timeoutMs = 60_000 } = {}) {
+  const baseHeaders = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    ...staticHeaders,
   };
   const call = async (payload) => {
     const res = await fetch(url, {
@@ -184,10 +264,10 @@ export async function directMcpToolCall(url, rawName, args, { dynamicHeaders = {
     signal: AbortSignal.timeout(timeoutMs),
   }).catch(() => {});
   const result = await call({
-    jsonrpc: '2.0', id: 2, method: 'tools/call',
-    params: { name: rawName, arguments: args ?? {}, ...(meta ? { _meta: meta } : {}) },
-  });
-  if (result.json.error) throw new Error(`MCP tools/call 失败: ${result.json.error.message ?? ''}`);
+    jsonrpc: '2.0', id: 2, method: 'resources/read',
+    params: { uri },
+  }, { ...baseHeaders, ...sessionHeaders });
+  if (result.json.error) throw new Error(result.json.error.message ?? 'resources/read 失败');
   return result.json.result;
 }
 
@@ -303,6 +383,24 @@ class OafLoaderService extends Service {
       if (server && dir) out.push({ server, dir });
     }
     return out;
+  }
+
+  /**
+   * qualified 工具名 → { inputSchema }（arguments 注入通道的 schema 门控数据源；
+   * 找不到返回 null = best-effort 注入）。dsh 的工具 parameters 即 JSON Schema。
+   */
+  schemaLookup(name) {
+    try {
+      const schema = (this.ctx.tools.schemas() ?? []).find((s) => s.name === name);
+      return schema?.parameters ? { inputSchema: schema.parameters } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 全部 server 声明的透传头名并集（捕获名单，小写）。 */
+  forwardHeaderNames() {
+    return collectForwardHeaderNames(this.mcpMeta);
   }
 
   /** 裸名别名注册（MCP 工具 → AF 裸名透传）。返回 {registered, failed} 供调用方诊断。 */

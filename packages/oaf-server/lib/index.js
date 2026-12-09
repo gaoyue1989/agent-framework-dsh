@@ -27,6 +27,8 @@ import { badRequest, internalError, requestRejected, threadNotFound } from '@oaf
 import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
 import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
+import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedHeaders } from '@oaf/oaf-loader/mcp-headers';
+import { directMcpToolCall } from '@oaf/oaf-loader';
 import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
@@ -50,6 +52,7 @@ import { SessionMessageStore } from './session-archive.js';
 import { SessionCleanupService } from './session-cleanup.js';
 import { ToolAuditStore } from './tool-audit.js';
 import { MonitorService } from './monitor.js';
+import { UiContextStore, validateUpsertBody } from './ui-context.js';
 import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
@@ -224,8 +227,21 @@ const MIGRATIONS = [
       "ALTER TABLE session_user MODIFY COLUMN title VARCHAR(512) NOT NULL DEFAULT ''",
     ],
   },
+  {
+    version: 10,
+    name: 'oaf-server-ui-context-v10',
+    sql: [
+      // AF V1 基线同构：MCP Apps 卡片的会话级模型上下文（POST /mcp/ui-context 覆盖式落库，
+      // 下轮 system prompt 静默注入；SessionCleanupService 的 ui_context 清理走 hooks）
+      `CREATE TABLE IF NOT EXISTS ui_context (
+         session_id VARCHAR(255) NOT NULL PRIMARY KEY,
+         content TEXT NULL,
+         structured_context MEDIUMTEXT NULL,
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
 ];
-
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
 const ACQUIRE_TIMEOUT_MS = 120_000;
@@ -774,6 +790,8 @@ class OafServerService extends Service {
     this.cleanup = undefined;
     /** 运营监控（/debug/monitor/*） */
     this.monitor = undefined;
+    /** UI 交互上下文（MCP Apps：ui_context 表 + /mcp/ui-context） */
+    this.uiContextStore = undefined;
     this.lease = new TurnLeaseStore();
     this.stops = new TurnStopStore();
     this.runtimes = new Map();
@@ -833,6 +851,7 @@ class OafServerService extends Service {
     this.installListeners();
     this.installHitlBridge();
     this.installDirectReturn();
+    this.installMcpUserHeaders();
     if (this.config.turnStopEnabled) this.installStopWatcher();
     // 裸名别名（AF 契约名）：MCP client 工具注册完成后兜底执行
     try {
@@ -871,6 +890,7 @@ class OafServerService extends Service {
       confirmTtlSeconds: this.cleanup.config.confirmTtlMinutes * 60,
       stageProgressEnabled: () => this.stageProgressEnabled(),
     });
+    this.uiContextStore = new UiContextStore(this.pool);
   }
 
   async [Service.dispose]() {
@@ -1026,6 +1046,17 @@ class OafServerService extends Service {
     this.ctx.effect(() => () => liftGuard());
   }
 
+  /** 工具全名 → ui 元数据 {resourceUri, server}（MCP Apps；config ui 节的卡片工具映射）。 */
+  uiByTool() {
+    const out = new Map();
+    for (const [server, meta] of this.ctx.oafLoader?.mcpMeta?.entries() ?? []) {
+      for (const [tool, uri] of Object.entries(meta?.uiMap ?? {})) {
+        out.set(`mcp__${server}__${tool}`, { resourceUri: String(uri), server });
+      }
+    }
+    return out;
+  }
+
   /** mcp__{server}__{tool} → { server, raw }。 */
   splitMcpName(name) {
     const rest = String(name).startsWith('mcp__') ? String(name).slice(5) : '';
@@ -1176,6 +1207,66 @@ class OafServerService extends Service {
     this.ctx.effect(() => () => disposer());
   }
 
+  /**
+   * MCP 用户级 header / 参数双通道的统一出站（AF mcp 包对位）：qualified mcp__ 工具调用在
+   * tools/execute around 里改走带装饰的直连出站（directMcpToolCall）——
+   * - headers 通道：config.yaml userHeaders.headers 按 McpMeta（userId + reqHeader:*）注入；
+   * - arguments 通道：userHeaders.arguments schema 门控 + header-win 合并进工具入参；
+   * - _meta：userId 随协议下发，reqHeader:* 出站剥离（透传值只走单通道）；
+   * - 静态凭据（connection.headers）仅用于连接初始化；缺值 deny 回错文本（模型可见）。
+   * stdio 传输与未声明 userHeaders 的 server 原样放行（AF：判据是传输类型）。
+   */
+  installMcpUserHeaders() {
+    const disposer = this.ctx.on('tools/execute', this.mcpUserHeadersAround());
+    this.ctx.effect(() => () => disposer());
+  }
+
+  mcpUserHeadersAround() {
+    return async (exec, next) => {
+      const name = String(exec.name ?? '');
+      if (!name.startsWith('mcp__')) return next(exec);
+      const loader = this.ctx.oafLoader;
+      const sep = name.indexOf('__', 'mcp__'.length);
+      const serverName = name.slice('mcp__'.length, sep);
+      const raw = name.slice(sep + 2);
+      const meta = loader?.mcpMeta?.get(serverName);
+      const rule = meta?.userHeaders;
+      // streamableHttp 之外的传输（stdio）不装饰（AF 判据是传输类型）；无规则 → 原路放行
+      if (rule == null || String(meta?.connectionType ?? '').toLowerCase() !== 'streamablehttp' || isJavaBlank(meta?.url)) return next(exec);
+      const sessionId = String(exec.agent?.id ?? '');
+      const userId = loader?.userIdResolver ? loader.userIdResolver(sessionId) : null;
+      const rt = this.runtimes.get(sessionId);
+      // McpMeta（AF McpUserContextMiddleware.onAgent）：捕获头以 reqHeader:<头名> 保留命名空间写入 + 生效 userId
+      const mcpMeta = {};
+      for (const [header, value] of Object.entries(rt?.mcpForward ?? {})) mcpMeta[`reqHeader:${header}`] = value;
+      if (userId != null && String(userId) !== '') mcpMeta.userId = userId;
+      let resolved;
+      try {
+        resolved = resolveInjectedHeaders(rule, mcpMeta, serverName);
+      } catch (err) {
+        // AF 的 McpUserHeaderException：作为工具错误进入模型可见结果（dsh 契约：execute 抛错）
+        throw new Error(`Error: ${err?.message ?? err}`);
+      }
+      const toolSchema = loader.schemaLookup?.(name) ?? null;
+      const { outbound } = injectToolArguments(rule, exec.arguments, mcpMeta, toolSchema);
+      const result = await directMcpToolCall(meta.url, raw, outbound, {
+        dynamicHeaders: resolved,
+        staticHeaders: meta.staticHeaders ?? {},
+        meta: outboundMeta(mcpMeta),
+      });
+      // 契约对齐内层 dsh-mcp-client 的 execute：isError 结果抛错（ToolRuntime 记失败）；
+      // value = { content }（工具 output.render 从 value.content 拼文本）
+      if (result?.isError === true) {
+        const text = (result.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n');
+        throw new Error(text || `MCP tools/call 失败（${raw}）`);
+      }
+      const content = Array.isArray(result?.content) ? result.content : [];
+      const text = content.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('\n');
+      const value = { content, ...(result?.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}) };
+      return { isError: false, value, content: [{ type: 'text', text }] };
+    };
+  }
+
   /** 阶段进度开关（AF agent.stage-progress.enabled）：关断时提示词不带播报规范、不出进度帧、history 不解析。 */
   stageProgressEnabled() {
     return !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_STAGE_PROGRESS_ENABLED ?? 'true').trim().toLowerCase());
@@ -1271,7 +1362,14 @@ class OafServerService extends Service {
       skills: rt.turnSkills,
       contextEntries: rt.contextEntries,
       stageEnabled: tools.length > 0 && this.stageProgressEnabled(),
+      uiContextText: rt.uiContextText ?? '',
     });
+  }
+
+  /** MCP Apps 卡片的会话上下文注入文本（AF UiContextInjectionHook：无记录为空，查询失败不阻断）。 */
+  async prefetchUiContext(sessionId) {
+    if (!this.uiContextStore) return '';
+    return this.uiContextStore.injectTextOf(sessionId).catch(() => '');
   }
 
   /**
@@ -1748,10 +1846,14 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, tools = null, skills = null, preset = null }) {
+  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.externalPrefix = externalPrefix;
+    // 请求级透传头（AF ChatRequestHeaders：typed attribute 随行，turn 级存活不持久化）
+    rt.mcpForward = forwardHeaders ?? {};
+    // MCP Apps 卡片上下文（AF UiContextInjectionHook：每次 agent 调用注入最新值）
+    rt.uiContextText = await this.prefetchUiContext(sessionId);
     // 本轮 turn id 在排队前就确定（事件统一使用同一个信封 id）
     const replyId = randomUUID();
     const token = await this.acquireTurnLease(rt, replyId, writer);
@@ -1776,7 +1878,7 @@ class OafServerService extends Service {
     rt.leaseToken = token;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
-    rt.turnState = createTurnSerializer({ sessionId, turnId: replyId, createdAtMs: Date.now() });
+    rt.turnState = createTurnSerializer({ sessionId, turnId: replyId, createdAtMs: Date.now(), uiByTool: this.uiByTool() });
     rt.turnState.stageEnabled = this.stageProgressEnabled();
     this.armDirectReturn(rt.turnState);
     if (writer) rt.writers.add(writer);
@@ -1956,7 +2058,7 @@ class OafServerService extends Service {
     rt.turnOpen = true;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
-    rt.turnState = createTurnSerializer({ sessionId, turnId, createdAtMs: Date.now() });
+    rt.turnState = createTurnSerializer({ sessionId, turnId, createdAtMs: Date.now(), uiByTool: this.uiByTool() });
     // 恢复段沿用挂起前的调用台账：工具结果帧取名、兜底摘要去重、拒绝态都靠它
     if (prev) {
       Object.assign(rt.turnState, {
@@ -2181,7 +2283,7 @@ class OafServerService extends Service {
     register({ kind: 'prefix', path: '/files', methods: ['GET'], handler: (req, res) => this.handleFileDownload(req, res) });
 
     // MCP Apps：卡片工具代理（H8 ask 拦截 / M4 app_only 经代理可调）+ 资源占位
-    register({ kind: 'prefix', path: '/mcp', handler: (req, res) => this.handleMcpProxy(req, res) });
+    register({ kind: 'prefix', path: '/mcp', methods: ['GET', 'POST'], handler: (req, res) => this.handleMcpProxy(req, res) });
 
     // 未匹配路径：AF NoResourceFoundException 的 404 信封
     this.ctx.effect(() => web.registerFallback((req, res) => {
@@ -2567,6 +2669,7 @@ class OafServerService extends Service {
       tools: body.tools ?? null,
       skills: body.skills ?? null,
       preset: presetTurn,
+      forwardHeaders: captureChatHeaders(req.headers, this.ctx.oafLoader?.forwardHeaderNames?.() ?? new Set()),
     });
   }
 
@@ -3304,6 +3407,61 @@ class OafServerService extends Service {
     return res.end(buildZip(entries));
   }
 
+  /**
+   * GET /mcp/{server}/resources/ui?uri=ui://...（AF McpResourceProxy.readUiResource）：
+   * uri 必须 ui:// 且 ∈ 声明集合（防任意资源代理）；直连 resources/read 回源，
+   * contents[0] text / base64 blob 解码；mimeType 缺省 text/html;profile=mcp-app；
+   * 1MB 上限 413、空内容 404；响应带静态声明 CSP（config ui.csp 域名白名单）。
+   */
+  async readUiResourceProxy(req, res, server, meta) {
+    const q = new URL(req.url, 'http://x').searchParams;
+    const uri = q.get('uri') ?? '';
+    const declared = new Set(Object.values(meta?.uiMap ?? {}).map(String));
+    if (!uri.startsWith('ui://')) return this.json(res, 400, { error: 'uri must use ui:// scheme' });
+    if (!declared.has(uri)) return this.json(res, 400, { error: `uri not declared for server: ${uri}` });
+    const loader = this.ctx.oafLoader;
+    const rawName = server in (loader?.mcpRawNameCache ?? {});
+    void rawName;
+    try {
+      const { directMcpResourceRead } = await import('@oaf/oaf-loader');
+      const result = await directMcpResourceRead(meta.url, uri, { staticHeaders: meta.staticHeaders ?? {} });
+      const contents = Array.isArray(result?.contents) ? result.contents : [];
+      if (contents.length === 0) return this.json(res, 404, { error: `resource not found: ${uri}` });
+      const first = contents[0];
+      let html;
+      let mimeType = 'text/html;profile=mcp-app';
+      if (first != null && typeof first === 'object') {
+        if (typeof first.text === 'string') {
+          html = first.text;
+          if (first.mimeType != null) mimeType = String(first.mimeType);
+        } else if (typeof first.blob === 'string') {
+          html = Buffer.from(first.blob, 'base64').toString('utf8');
+          if (first.mimeType != null) mimeType = String(first.mimeType);
+        } else {
+          return this.json(res, 400, { error: `unsupported resource content type for: ${uri}` });
+        }
+      } else {
+        return this.json(res, 400, { error: `unsupported resource content type for: ${uri}` });
+      }
+      if (Buffer.byteLength(html, 'utf8') > 1024 * 1024) return this.json(res, 413, { error: `resource exceeds 1MB limit: ${uri}` });
+      if (html === '') return this.json(res, 404, { error: `resource is empty: ${uri}` });
+      return this.json(res, 200, { html, mimeType, csp: this.buildUiCsp(server, meta) });
+    } catch (err) {
+      console.warn(`MCP ${server}: failed to read ui resource ${uri}: ${err?.message ?? err}`);
+      return this.json(res, 502, { error: `failed to read ui resource: ${err?.message ?? err}` });
+    }
+  }
+
+  /** 静态声明 CSP（AF buildCspMap：default-src 'none' 白名单域；connect-src 默认同源）。 */
+  buildUiCsp(server, meta) {
+    const csp = meta?.uiCsp ?? { connectDomains: [], resourceDomains: [] };
+    const value = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+      + "img-src 'self' data:; media-src 'self' data:; object-src 'none'; frame-src 'none'; "
+      + `connect-src 'self'${(csp.connectDomains ?? []).map((d) => ` ${d}`).join('')}; font-src 'self' data:${(csp.resourceDomains ?? []).map((d) => ` ${d}`).join('')}; `
+      + "base-uri 'none'; form-action 'none'";
+    return { default: value };
+  }
+
   /** A2A v1.0.0 JSON-RPC（C8）：message/send（阻塞）、message/stream（SSE）、tasks/get。
    *  已声明限制（AF 同款语义）：A2A 通道不支持 ask 工具——ask 挂起以 input-required 终态回。 */
   parseA2aMessage(msg) {
@@ -3414,6 +3572,22 @@ class OafServerService extends Service {
     const sub = req.url.split('?')[0].replace(/^\/mcp\/?/, '');
     const parts = sub.split('/').map(decodeURIComponent);
     const [server, action, ...rest] = parts;
+    // POST /mcp/ui-context（AF UiContextController）：卡片侧覆盖式落库，下轮 system prompt 静默注入
+    if (server === 'ui-context' && req.method === 'POST') {
+      let body;
+      try {
+        body = JSON.parse((await this.readBody(req, 1024 * 1024)).toString('utf8') || '{}');
+      } catch {
+        return this.json(res, 400, { error: 'invalid_request' });
+      }
+      try {
+        const { sessionId, content, structuredContent } = validateUpsertBody(body);
+        await this.uiContextStore.upsert(sessionId, content, structuredContent);
+        return this.json(res, 200, { updated: true, sessionId });
+      } catch (err) {
+        return this.json(res, 400, { error: err?.message ?? 'invalid_request' });
+      }
+    }
     if (!server) return this.json(res, 404, { error: 'not_found' });
     const loader = this.ctx.oafLoader;
     const meta = loader?.mcpMeta.get(server);
@@ -3457,10 +3631,13 @@ class OafServerService extends Service {
         });
       }
     }
+    if (action === 'resources' && rest[0] === 'ui' && req.method === 'GET') {
+      return this.readUiResourceProxy(req, res, server, meta);
+    }
     if (action === 'resources' && req.method === 'GET') {
-      // MCP Apps UI 资源代理属 M1-M3（/resources/ui HtmlResource 拉取 + CSP 注入）
-      const ui = meta ? Object.values(meta.uiMap) : [];
-      return this.json(res, 200, { server, resources: ui.map((uri) => `${uri}`) });
+      // MCP Apps UI 资源列表（声明集合升序，AF listUiResources）
+      const ui = meta ? Object.values(meta.uiMap).map(String).sort() : [];
+      return this.json(res, 200, { server, resources: ui });
     }
     return this.json(res, 404, { error: 'not_found' });
   }

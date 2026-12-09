@@ -46,7 +46,7 @@ const BLOCK_ID = { text: 'text', reasoning: 'thinking' };
  * 摘要 / 预览文案走 AF ToolSummaryGenerator 的对位实现（@oaf/oaf-contract/tool-summary）：
  * MCP 工具在文案里用末段名，帧面 toolName 恒为注册全名。
  */
-export function createTurnSerializer({ sessionId, turnId = randomUUID(), createdAtMs = Date.now() }) {
+export function createTurnSerializer({ sessionId, turnId = randomUUID(), createdAtMs = Date.now(), uiByTool = null }) {
   return {
     sessionId,
     turnId,
@@ -91,6 +91,8 @@ export function createTurnSerializer({ sessionId, turnId = randomUUID(), created
     stageEnabled: true,
     /** 直返工具（帧面全名；AF config.yaml direct_return.tools）：TOOL_CALL_START 带 directReturn。 */
     directTools: new Set(),
+    /** 工具全名 → ui 元数据 {resourceUri, server}（MCP Apps；服务器侧从 config ui 映射构造）。 */
+    uiByTool: uiByTool ?? new Map(),
     /** callId → 工具结果的原始 MCP 块（服务器侧在 tool/result 之前登记；没有则用结算事件的渲染块）。 */
     rawResults: new Map(),
     /**
@@ -121,7 +123,10 @@ function textDeltaFrame(s, delta) {
 /** TOOL_CALL_START 的类型字段（直返工具多一个 directReturn: true，键序在 toolCallId 之后）。 */
 function toolCallStartFields(s, name, callId) {
   const shown = s.displayName(name ?? 'tool');
-  return { toolName: shown, toolCallId: callId, ...(s.directTools.has(shown) ? { directReturn: true } : {}) };
+  // MCP Apps（AF TOOL_CALL_START.ui）：卡片工具带 ui 元数据（resourceUri + server），前端据此挂 McpAppHost
+  const ui = s.uiByTool?.get(shown);
+  return { toolName: shown, toolCallId: callId, ...(s.directTools.has(shown) ? { directReturn: true } : {}),
+    ...(ui ? { ui } : {}) };
 }
 
 /** SDK 事件帧（键序：type, id, session_id, 类型字段, replyId[, blockId][, turnId]）。 */

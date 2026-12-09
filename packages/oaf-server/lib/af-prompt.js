@@ -147,7 +147,7 @@ export function presetLoggedSystemText(text) {
 export function buildSystemPrompt({
   systemPrompt, agentName, workspace, threadId, skills, contextEntries, stageEnabled = true,
   description = '', model = { provider: 'openai', name: '' }, runtimeConfig = { temperature: 0.7, maxTokens: 4096 },
-  date = new Date(), osLine = formatOsLine(),
+  date = new Date(), osLine = formatOsLine(), uiContextText = '',
 }) {
   const body = String(systemPrompt ?? '');
   const agentsMd = workspaceAgentsMd({ name: agentName, description, model, runtimeConfig, systemPrompt: body });
@@ -163,5 +163,8 @@ export function buildSystemPrompt({
   const context = renderContextEntries(contextEntries);
   if (context) prompt = `${prompt.trimEnd()}${CONTEXT_HEADER}${CONTEXT_LEAD}${context}\n`;
   if (stageEnabled) prompt += STAGE_INSTRUCTION;
+  // MCP Apps 卡片上下文（AF UiContextInjectionHook.appendSystemContent：系统内容尾部追加）
+  const uiText = String(uiContextText ?? '');
+  if (uiText !== '') prompt = `${prompt.trimEnd()}\n\n${uiText}\n`;
   return prompt;
 }

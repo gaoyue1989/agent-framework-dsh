@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T01:19:17.975Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T01:55:58.971Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 80　❌ 41　🚫 3　⏭️ 6　⬜ 95**
+**合计 225 例：✅ 86　❌ 35　🚫 3　⏭️ 6　⬜ 95**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**80 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**86 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -18,7 +18,7 @@
 | AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ⬜ |  |
 | AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ⬜ |  |
 
-## api-core（✅ 79 / ❌ 11 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
+## api-core（✅ 85 / ❌ 5 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
@@ -71,10 +71,10 @@
 | HA5 | HA5 turn 执行中 history 即可见用户输入（回合起始归档） | ✅ |  |
 | HA6 | HA6 回合失败留痕：刷新后 history 可见失败原因（非孤儿提问） | ✅ |  |
 | HA7 | HA7 /Skill 注入区块不上屏：history 只显示用户原文 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
-| M1 | M1 TOOL_CALL_START 携带 ui 元数据 | ❌ | TypeError: Cannot read properties of undefined (reading 'resourceUri') |
-| — | M2/M3 UI 资源拉取与列表 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| M1 | M1 TOOL_CALL_START 携带 ui 元数据 | ✅ |  |
+| — | M2/M3 UI 资源拉取与列表 | ✅ |  |
 | M4 | M4 卡片工具代理（app_only 经代理可调） | ✅ |  |
-| M5 | M5 ui_context 静默注入系统提示 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| M5 | M5 ui_context 静默注入系统提示 | ✅ |  |
 | M6 | M6 cards server appOnly 标记 | ✅ |  |
 | MEM1 | MEM1 记忆关断实例 /tools 契约：sdkInternal 无 memory_*，默认实例对照组在 | ✅ |  |
 | MEM2 | MEM2 关断实例 [E2E:plain] 对话正常且无记忆提取后台 LLM 调用（卫生级） | ✅ |  |
@@ -93,9 +93,9 @@
 | S2 | S2 单次流基础帧序 | ✅ |  |
 | S3 | S3 续会话上下文累积 | ✅ |  |
 | S4 | S4 内置工具调用 | ✅ |  |
-| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778582333,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
-| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778613338,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
-| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778644369,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ✅ |  |
+| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ✅ |  |
+| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ✅ |  |
 | S6 | S6 参数校验负例 | ✅ |  |
 | S7 | S7 线程生命周期管理 | ✅ |  |
 | S8 | S8 history 回放工具配对 | ✅ |  |
