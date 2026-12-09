@@ -26,6 +26,9 @@ import { AF_CUSTOM_TOOL_NAMES, AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool
 import { badRequest, internalError, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
 import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
 import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
+import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
+import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
+import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
 import { buildSystemPrompt, loggedSystemText, mcpServersSection, presetLoggedSystemText } from './af-prompt.js';
@@ -352,7 +355,14 @@ const THREAD_ROUTES = [
   [['confirm-stream'], { POST: 'handleConfirmStream' }],
   [['context'], { POST: 'handleContextInject', GET: 'handleContextList' }],
   [['context', KEY], { DELETE: 'handleContextRemove' }],
+  [['files', 'archive'], { GET: 'handleFileArchive' }],
 ];
+/** Spring 布尔 env 开关（AF FileConfig 的 uploadEnabled / downloadEnabled）；缺省开。 */
+function fileFlagEnabled(name) {
+  const raw = process.env[name];
+  if (raw == null || String(raw).trim() === '') return true;
+  return BOOL_WORDS.get(String(raw).trim().toLowerCase()) ?? true;
+}
 /** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
 const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export']);
 /**
@@ -1409,6 +1419,11 @@ class OafServerService extends Service {
     // 经代理访问时 download_url 加对外前缀；直连（无代理头）保持服务根相对路径（契约不变）
     const prefix = rt.externalPrefix ?? '';
     await this.emitFrames(rt, q.map((asset) => ({ type: 'file_ready', ...asset, download_url: `${prefix}${asset.download_url}` })));
+    // 回写本轮 reply_id（AF FileDeliveryService.updateReplyId）：历史回放卡片据此把卡片挂回该轮气泡
+    for (const asset of q) {
+      this.pool.query('UPDATE file_asset SET reply_id = ? WHERE id = ?', [rt.turnId, asset.file_id])
+        .catch((err) => console.warn('[oaf-server] updateReplyId failed:', err?.message ?? err));
+    }
   }
 
   /**
@@ -2100,12 +2115,32 @@ class OafServerService extends Service {
     return pendingConfirmView(row);
   }
 
-  async filesOf(sessionId) {
-    const [rows] = await this.pool.query(
-      "SELECT id, file_name, mime_type, size FROM file_asset WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC",
-      [sessionId],
-    );
-    return rows.map((r) => ({ file_id: r.id, file_name: r.file_name, mime_type: r.mime_type, size: Number(r.size) }));
+  /**
+   * 会话产出文件的历史回放卡片（AF generatedFiles）：type/file_id/file_name/mime_type/size/download_url
+   * + 非空白 reply_id；download_url = 当前请求的对外前缀 + /files/{id}（与实时 file_ready 帧同构）。
+   */
+  async filesOf(sessionId, { prefix = '' } = {}) {
+    try {
+      const [rows] = await this.pool.query(
+        "SELECT id, file_name, mime_type, size, reply_id FROM file_asset WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC",
+        [sessionId],
+      );
+      return rows.map((r) => {
+        const replyId = r.reply_id != null && !isJavaBlank(r.reply_id) ? r.reply_id : null;
+        return {
+          type: 'file_ready',
+          file_id: r.id,
+          file_name: r.file_name,
+          mime_type: r.mime_type,
+          size: Number(r.size),
+          download_url: `${prefix ?? ''}/files/${r.id}`,
+          ...(replyId != null ? { reply_id: replyId } : {}),
+        };
+      });
+    } catch (err) {
+      console.warn(`generated files lookup failed for ${sessionId}: ${err?.message ?? err}`);
+      return [];
+    }
   }
 
   // ── 路由 ──
@@ -2142,8 +2177,8 @@ class OafServerService extends Service {
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
 
-    register({ kind: 'exact', path: '/files/upload', handler: (req, res) => this.handleFileUpload(req, res) });
-    register({ kind: 'prefix', path: '/files', handler: (req, res) => this.handleFileDownload(req, res) });
+    register({ kind: 'exact', path: '/files/upload', methods: ['POST'], handler: (req, res) => this.handleFileUpload(req, res) });
+    register({ kind: 'prefix', path: '/files', methods: ['GET'], handler: (req, res) => this.handleFileDownload(req, res) });
 
     // MCP Apps：卡片工具代理（H8 ask 拦截 / M4 app_only 经代理可调）+ 资源占位
     register({ kind: 'prefix', path: '/mcp', handler: (req, res) => this.handleMcpProxy(req, res) });
@@ -2790,7 +2825,7 @@ class OafServerService extends Service {
     const [history, pendingConfirm, files] = await Promise.all([
       this.buildHistory(sessionId, { includeArchived, beforeId, limit }),
       this.pendingConfirmOf(sessionId).catch(() => null),
-      this.filesOf(sessionId).catch(() => []),
+      this.filesOf(sessionId, { prefix: forwardedPrefix(req.headers) }).catch(() => []),
     ]);
     sendJson(res, 200, {
       session_id: sessionId,
@@ -2815,7 +2850,7 @@ class OafServerService extends Service {
       }),
       this.buildHistory(sessionId, { includeArchived: true, beforeId: null, limit: DEFAULT_HISTORY_LIMIT }),
       this.pendingConfirmOf(sessionId).catch(() => null),
-      this.filesOf(sessionId).catch(() => []),
+      this.filesOf(sessionId, { prefix: forwardedPrefix(req.headers) }).catch(() => []),
     ]);
     sendJson(res, 200, {
       session_id: sessionId,
@@ -2982,6 +3017,8 @@ class OafServerService extends Service {
   // ── 文件（C12）──
 
   async handleFileUpload(req, res) {
+    // FILE_UPLOAD_ENABLED=false（AF props.file().uploadEnabled）：上传整体关闭
+    if (!fileFlagEnabled('FILE_UPLOAD_ENABLED')) return this.json(res, 403, { error: 'upload_disabled', message: 'file upload is disabled' });
     const ct = req.headers['content-type'] ?? '';
     if (!ct.includes('multipart/form-data')) {
       return this.json(res, 400, { error: 'no_file_uploaded' });
@@ -3040,66 +3077,231 @@ class OafServerService extends Service {
     this.json(res, 200, { file_id: id, file_name: fileName, mime_type: mime, size: content.length });
   }
 
+  /**
+   * GET /files/{fileId}（AF FileController.download）：inline 参数按 Spring 绑定序解析（int + 默认 0，
+   * 类型不匹配 500 internal_error）；控制器内异常同落统一信封（AF 下载端点无自有错误体，状态码一律空体）。
+   */
   async handleFileDownload(req, res, overrideId) {
+    const inline = queryInt(new URL(req.url, 'http://x').searchParams, 'inline', 0);
     try {
-      return await this.downloadImpl(req, res, overrideId);
+      return await this.downloadImpl(req, res, overrideId, inline);
     } catch (err) {
       console.error('[oaf-server] file download error:', err);
-      return this.json(res, 500, { error: 'download_failed', message: err instanceof Error ? err.message : String(err) });
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      return sendHttpError(res, err);
     }
   }
 
-  async downloadImpl(req, res, overrideId) {
-    const sub = req.url.split('?')[0].replace(/^\/files\/?/, '');
-    const fileId = overrideId ?? decodeURIComponent(sub.split('/')[0] ?? '');
-    if (!/^[0-9a-f-]{36}$/.test(fileId)) return this.json(res, 400, { error: 'invalid_file_id' });
-    const [rows] = await this.pool.query('SELECT file_name, mime_type, storage_type, storage_key, external_url FROM file_asset WHERE id = ?', [fileId]);
+  /**
+   * 下载实现（AF FileController.download）：空体状态码——403（下载开关）/ 400（非严格 UUID）/
+   * 404（未知）/ 502（存储缺对象、上游失败）/ 416（Range 越界）；`inline` 只认 1；
+   * `Content-Disposition` 恒 `filename*=UTF-8''`（URLEncoder 同款，无 filename 回退参数）；
+   * inline 预览可执行文档加 `Content-Security-Policy: sandbox`；单段 Range（206 / 416）。
+   */
+  async downloadImpl(req, res, overrideId, inline = 0) {
+    const path = req.url.split('?')[0].replace(/^\/files/, '');
+    const segments = path === '' || path === '/' ? [] : path.slice(1).split('/').map((seg) => decodeURIComponent(seg));
+    // /{fileId} 只有一段；尾随斜杠 / 多余段（AF 无映射）→ 404
+    if (segments.length !== 1 || segments[0] === '') return sendNotFound(res, requestPath(req));
+    // 归一大小写（DB collation 不区分，AF 经 MySQL 同样命中大写形式）
+    const fileId = segments[0].toLowerCase();
+    if (!fileFlagEnabled('FILE_DOWNLOAD_ENABLED')) return this.empty(res, 403);
+    // fileId 格式校验：UUID（防路径注入 / 遍历；不分大小写）
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fileId)) return this.empty(res, 400);
+    const [rows] = await this.pool.query(
+      'SELECT id, file_name, mime_type, storage_type, storage_key, external_url, size FROM file_asset WHERE id = ?', [fileId]);
     const row = rows[0];
-    if (!row) return this.json(res, 404, { error: 'file_not_found' });
-    const u = new URL(req.url, 'http://x');
-    const inline = u.searchParams.get('inline') === '1' && /^(image\/|text\/)/.test(row.mime_type);
-    // header 明文部分必须 ASCII 安全（非 ASCII 走 RFC5987 编码段）
-    const asciiName = row.file_name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
-    const encoded = encodeURIComponent(row.file_name).replace(/['()]/g, escape);
-    const disposition = `${inline ? 'inline' : 'attachment'}; filename="${asciiName}"; filename*=UTF-8''${encoded}`;
-    // 外部交付：代理回源（前缀白名单收敛 SSRF，AF FILE_EXTERNAL_URL_PREFIXES 语义）
-    if (row.storage_type === 'external') {
-      const prefixes = (process.env.FILE_EXTERNAL_URL_PREFIXES ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-      if (!prefixes.some((p) => row.external_url.startsWith(p))) {
-        return this.json(res, 403, { error: 'external_url_not_allowed' });
+    if (!row) return this.empty(res, 404);
+    if (row.storage_type === 'external') return this.proxyExternalDownload(req, res, row, inline);
+    const nodePath = await import('node:path');
+    const file = nodePath.join(process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files', row.storage_key);
+    const { statSync, createReadStream } = await import('node:fs');
+    try {
+      statSync(file);
+    } catch {
+      console.warn(`download: storage object missing for file ${fileId}`);
+      return this.empty(res, 502);
+    }
+    const totalSize = Number(row.size ?? 0);
+    const mime = !isJavaBlank(row.mime_type) ? row.mime_type : 'application/octet-stream';
+    const forceInline = inline === 1 && isInlinePreviewable(mime);
+    const headers = {
+      'Content-Type': mime,
+      'Accept-Ranges': 'bytes',
+      'Content-Disposition': `${forceInline ? 'inline' : 'attachment'}; filename*=UTF-8''${javaUrlEncode(row.file_name)}`,
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (forceInline && needsCspSandbox(mime)) headers['Content-Security-Policy'] = 'sandbox';
+    const rangeHeader = req.headers.range;
+    if (rangeHeader != null && !isJavaBlank(rangeHeader)) {
+      const outcome = evaluateSingleByteRange(rangeHeader, totalSize);
+      if (outcome.status === 'UNSATISFIABLE') {
+        return this.empty(res, 416, { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${totalSize}` });
+      }
+      if (outcome.status === 'VALID') {
+        const length = outcome.end - outcome.start + 1;
+        headers['Content-Length'] = length;
+        headers['Content-Range'] = `bytes ${outcome.start}-${outcome.end}/${totalSize}`;
+        res.writeHead(206, headers);
+        const stream = createReadStream(file, { start: outcome.start, end: outcome.end });
+        stream.on('error', (err) => { console.error('[oaf-server] file download error:', err); res.destroy(); });
+        return stream.pipe(res);
+      }
+    }
+    headers['Content-Length'] = totalSize;
+    res.writeHead(200, headers);
+    const stream = createReadStream(file);
+    stream.on('error', (err) => { console.error('[oaf-server] file download error:', err); res.destroy(); });
+    return stream.pipe(res);
+  }
+
+  /** 空体响应（AF 的 ResponseEntity.status(...).build()），可带附加头（如 416 的 Content-Range）。 */
+  empty(res, status, extraHeaders = undefined) {
+    res.writeHead(status, { 'Content-Length': 0, ...(extraHeaders ?? {}) });
+    return res.end();
+  }
+
+  /**
+   * 外部交付物代理（AF proxyExternal）：URL 经 ExternalUrlGuard 白名单裁决后回源；重定向不自动
+   * 跟随——每跳 Location resolve 后重过白名单（跳白名单外 403、无 Location 或超 5 跳 502）；
+   * 上游非 2xx 502。响应透传上游 Content-Type / Content-Length，disposition 按上游 mime 裁决。
+   */
+  async proxyExternalDownload(req, res, row, inline) {
+    const prefixes = (process.env.FILE_EXTERNAL_URL_PREFIXES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    let current = externalUrlAllowlisted(row.external_url, prefixes);
+    if (current == null) {
+      console.warn(`download: external url not allowlisted for file ${row.id ?? ''}: ${row.storage_key}`);
+      return this.empty(res, 403);
+    }
+    for (let hops = 0; ; hops += 1) {
+      let upstream;
+      try {
+        upstream = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(60_000) });
+      } catch (err) {
+        console.warn(`download: external fetch failed for ${current}: ${err?.message ?? err}`);
+        return this.empty(res, 502);
+      }
+      if (upstream.status < 300 || upstream.status >= 400) {
+        if (upstream.status < 200 || upstream.status >= 300) {
+          console.warn(`download: external upstream ${upstream.status} for file ${row.id ?? ''}`);
+          upstream.body?.cancel?.().catch?.(() => {});
+          return this.empty(res, 502);
+        }
+        const contentType = upstream.headers.get('content-type') ?? (!isJavaBlank(row.mime_type) ? row.mime_type : 'application/octet-stream');
+        const forceInline = inline === 1 && isInlinePreviewable(contentType);
+        const headers = {
+          'Content-Type': contentType,
+          'Content-Disposition': `${forceInline ? 'inline' : 'attachment'}; filename*=UTF-8''${javaUrlEncode(row.file_name)}`,
+          'X-Content-Type-Options': 'nosniff',
+        };
+        const contentLength = upstream.headers.get('content-length');
+        if (contentLength != null && /^\d+$/.test(contentLength)) headers['Content-Length'] = Number(contentLength);
+        if (forceInline && needsCspSandbox(contentType)) headers['Content-Security-Policy'] = 'sandbox';
+        res.writeHead(200, headers);
+        const { Readable } = await import('node:stream');
+        return Readable.fromWeb(upstream.body).pipe(res);
       }
       try {
-        const upstream = await fetch(row.external_url);
-        if (!upstream.ok) return this.json(res, 502, { error: 'upstream_fetch_failed' });
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        res.writeHead(200, {
-          'Content-Type': row.mime_type,
-          'Content-Length': buf.length,
-          'Content-Disposition': disposition,
-          'X-Content-Type-Options': 'nosniff',
-        });
-        return res.end(buf);
-      } catch {
-        return this.json(res, 502, { error: 'upstream_fetch_failed' });
+        upstream.body?.cancel?.().catch?.(() => {});
+        if (hops >= 5) {
+          console.warn(`download: external redirect loop for file ${row.id ?? ''}`);
+          return this.empty(res, 502);
+        }
+        const location = upstream.headers.get('location');
+        if (location == null || location.trim() === '') {
+          console.warn(`download: external redirect without location for file ${row.id ?? ''}`);
+          return this.empty(res, 502);
+        }
+        const next = externalUrlAllowlisted(new URL(location, current).toString(), prefixes);
+        if (next == null) {
+          console.warn(`download: external redirect escapes allowlist for file ${row.id ?? ''}: ${location}`);
+          return this.empty(res, 403);
+        }
+        current = next;
+      } catch (err) {
+        console.warn(`download: external redirect handling failed for file ${row.id ?? ''}: ${err?.message ?? err}`);
+        return this.empty(res, 502);
       }
     }
-    const path = await import('node:path');
-    const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
-    const file = path.join(root, row.storage_key);
-    const { statSync, createReadStream } = await import('node:fs');
-    let size;
+  }
+
+  /**
+   * GET /threads/{sessionId}/files/archive（AF FileArchiveController.downloadArchive）：把会话的
+   * 产出文件打包为 zip。空体状态码——403（下载开关）/ 400（PathSafe 把会话名洗成 unknown）/
+   * 404（非归属、无资产）/ 413（单文件 50MB、条目 50 个、总量 100MB）/ 503（查询失败）。
+   * replyId 参数过滤该轮交付；external 与存储缺对象、storage_key 空的条目跳过。
+   */
+  async handleFileArchive(req, res, sessionId) {
+    if (!fileFlagEnabled('FILE_DOWNLOAD_ENABLED')) return this.empty(res, 403);
+    // 原始段从 URL 自取（AF 在控制器内做 PathSafe：洗成 unknown 而原串不是 unknown → 400）
+    const rawSegments = requestPath(req).split('/');
+    const rawSid = decodeURIComponent(rawSegments[2] ?? '');
+    if (isJavaBlank(rawSid)) return this.empty(res, 400);
+    const safeSessionId = pathSessionId(rawSid);
+    if (safeSessionId === PLACEHOLDER_USER && rawSid.trim() !== PLACEHOLDER_USER) return this.empty(res, 400);
+    if (!(await this.ownedBy(safeSessionId, req))) return this.empty(res, 404);
+    const rawReply = new URL(req.url, 'http://x').searchParams.get('replyId');
+    const trimmedReply = rawReply != null && !isJavaBlank(rawReply) ? String(rawReply).trim() : null;
+    let assets;
     try {
-      size = statSync(file).size;
-    } catch {
-      return this.json(res, 502, { error: 'storage_object_missing' });
+      const [rows] = trimmedReply != null
+        ? await this.pool.query("SELECT id, file_name, mime_type, storage_type, storage_key, size, reply_id FROM file_asset "
+            + "WHERE session_id = ? AND reply_id = ? AND origin = 'generated' ORDER BY created_at ASC", [safeSessionId, trimmedReply])
+        : await this.pool.query("SELECT id, file_name, mime_type, storage_type, storage_key, size, reply_id FROM file_asset "
+            + "WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC", [safeSessionId]);
+      assets = rows;
+    } catch (err) {
+      console.warn(`archive: failed to query generated assets for ${safeSessionId}: ${err?.message ?? err}`);
+      return this.empty(res, 503);
     }
+    if (assets.length === 0) return this.empty(res, 404);
+    const nodePath = await import('node:path');
+    const { statSync } = await import('node:fs');
+    const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
+    const MAX_FILE_BYTES = 50 * 1024 * 1024;
+    const MAX_FILES = 50;
+    const MAX_TOTAL = 100 * 1024 * 1024;
+    const candidates = [];
+    let totalBytes = 0;
+    for (const asset of assets) {
+      if (asset.storage_type === 'external' || isJavaBlank(asset.storage_key)) continue;
+      try {
+        statSync(nodePath.join(root, asset.storage_key));
+      } catch (err) {
+        console.warn(`archive: storage probe failed for ${asset.id}: ${err?.message ?? err}`);
+        continue;
+      }
+      if (Number(asset.size ?? 0) > MAX_FILE_BYTES) return this.empty(res, 413);
+      candidates.push(asset);
+      if (candidates.length > MAX_FILES) return this.empty(res, 413);
+      totalBytes += Math.max(0, Number(asset.size ?? 0));
+      if (totalBytes > MAX_TOTAL) return this.empty(res, 413);
+    }
+    if (candidates.length === 0) return this.empty(res, 404);
+
+    const scopeLabel = sanitizeEntryBase(trimmedReply ?? safeSessionId);
+    const zipName = `artifacts-${scopeLabel}.zip`;
     res.writeHead(200, {
-      'Content-Type': row.mime_type,
-      'Content-Length': size,
-      'Content-Disposition': disposition,
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename*=UTF-8''${javaUrlEncode(zipName)}`,
       'X-Content-Type-Options': 'nosniff',
     });
-    createReadStream(file).pipe(res);
+    // 打包：AF 为流式 ZipOutputStream；dsh 条目数与总量有硬上限（50 / 100MB），整包读入内存可接受
+    const entries = [];
+    try {
+      for (const asset of candidates) {
+        const { readFile } = await import('node:fs/promises');
+        entries.push({ name: asset.file_name, data: await readFile(nodePath.join(root, asset.storage_key)) });
+      }
+    } catch (err) {
+      console.error('[oaf-server] archive read failed:', err);
+      if (res.headersSent) return res.destroy();
+      return sendHttpError(res, err);
+    }
+    return res.end(buildZip(entries));
   }
 
   /** A2A v1.0.0 JSON-RPC（C8）：message/send（阻塞）、message/stream（SSE）、tasks/get。

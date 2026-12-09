@@ -9,6 +9,7 @@
     "./af-tool-catalog": "./lib/af-tool-catalog.js",
     "./errors": "./lib/errors.js",
     "./external-url": "./lib/external-url.js",
+    "./file-download": "./lib/file-download.js",
     "./identity": "./lib/identity.js",
     "./json-schema": "./lib/json-schema.js",
     "./mcp-visibility": "./lib/mcp-visibility.js",
@@ -16,7 +17,8 @@
     "./package.json": "./package.json",
     "./stage-progress": "./lib/stage-progress.js",
     "./time": "./lib/time.js",
-    "./tool-summary": "./lib/tool-summary.js"
+    "./tool-summary": "./lib/tool-summary.js",
+    "./zip-writer": "./lib/zip-writer.js"
   },
   "files": [
     "lib"

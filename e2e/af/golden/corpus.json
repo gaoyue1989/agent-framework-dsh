@@ -236,12 +236,14 @@
     {
       "name": "files-non-uuid",
       "method": "GET",
-      "path": "/files/not-a-uuid"
+      "path": "/files/not-a-uuid",
+      "tracked": true
     },
     {
       "name": "files-random-uuid",
       "method": "GET",
-      "path": "/files/00000000-0000-4000-8000-000000000000"
+      "path": "/files/00000000-0000-4000-8000-000000000000",
+      "tracked": true
     },
     {
       "name": "chat-blank-message",

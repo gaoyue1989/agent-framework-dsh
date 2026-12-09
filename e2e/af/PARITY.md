@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-08T14:15:52.081Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T01:19:17.975Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 79　❌ 42　🚫 3　⏭️ 6　⬜ 95**
+**合计 225 例：✅ 80　❌ 41　🚫 3　⏭️ 6　⬜ 95**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**79 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**80 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -18,7 +18,7 @@
 | AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ⬜ |  |
 | AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ⬜ |  |
 
-## api-core（✅ 78 / ❌ 12 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
+## api-core（✅ 79 / ❌ 11 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
@@ -47,7 +47,7 @@
 | DR8 | DR8 /tools 的 directReturn 标记与 config.yaml 声明一致 | ✅ |  |
 | DR9 | DR9 纯图片直返：无文本信号时框架补发直返完成信号，history 保留图片块 | ✅ |  |
 | F1 | F1 文档上传→工作区注入→读文件 | ✅ |  |
-| F12 | F12 OAF 打包交付（MCP create_oaf_zip + present_url + 代理下载 + 历史回放会话绑定） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| F12 | F12 OAF 打包交付（MCP create_oaf_zip + present_url + 代理下载 + 历史回放会话绑定） | ✅ |  |
 | F2 | F2 图片上传→视觉内联 | ✅ |  |
 | F4 | F4 同名重复上传唯一化（冒烟） | ✅ |  |
 | F5 | F5 present_file 交付与下载（file_ready 帧 + 下载内容） | ⏭️ | 上游 skip/fixme |
@@ -93,9 +93,9 @@
 | S2 | S2 单次流基础帧序 | ✅ |  |
 | S3 | S3 续会话上下文累积 | ✅ |  |
 | S4 | S4 内置工具调用 | ✅ |  |
-| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796738775525,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
-| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796738806593,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
-| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796738837617,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5 | S5 MCP 只读工具 bench_echo + 用户级 header/_meta 注入 | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778582333,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5b | S5b chat 请求级透传头注入 MCP（reqHeader: 取值源 + _meta 剥离） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778613338,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
+| S5c | S5c chat 请求级透传头注入工具参数（arguments 通道） | ❌ | Error: pollUntil 超时（30000ms）：最后观测={"at":1796778644369,"toolName":"bench_echo","xUserId":null,"authorization":null,"arguments":{"text":"mcp连通性检查"},"meta":null} |
 | S6 | S6 参数校验负例 | ✅ |  |
 | S7 | S7 线程生命周期管理 | ✅ |  |
 | S8 | S8 history 回放工具配对 | ✅ |  |

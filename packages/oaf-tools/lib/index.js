@@ -41,6 +41,12 @@ const MIGRATIONS = [
             KEY idx_session (session_id, created_at)
           ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   },
+  {
+    version: 2,
+    name: 'oaf-tools-file-reply-v2',
+    // AF V1 基线的 reply_id：file_ready 合成时由控制器层回写（工具层无此信息），历史回放卡片据此挂回该轮
+    sql: 'ALTER TABLE file_asset ADD COLUMN reply_id VARCHAR(64) DEFAULT NULL AFTER session_id',
+  },
 ];
 
 /** 本地文件存储根（local 后端；s3 列 M3 file-asset 完整版）。 */

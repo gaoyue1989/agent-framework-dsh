@@ -9,3 +9,5 @@ export * from './errors.js';
 export * from './time.js';
 export * from './external-url.js';
 export * from './monitor.js';
+export * from './file-download.js';
+export * from './zip-writer.js';

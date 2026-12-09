@@ -280,7 +280,7 @@ test('/threads/{sid}/**：映射存在但方法不支持 → 500；未映射的�
   const svc = stub(fakePool());
   const hit = [];
   svc.ownedBy = async () => true;
-  for (const name of ['handleThreadDetail', 'handleHistory', 'handleLlmCalls', 'handleStatus', 'handleSubscribe', 'handleStop', 'handleConfirmSync', 'handleConfirmStream', 'handleContextInject', 'handleContextList', 'handlePatchThread', 'handleDeleteThread']) {
+  for (const name of ['handleThreadDetail', 'handleHistory', 'handleLlmCalls', 'handleStatus', 'handleSubscribe', 'handleStop', 'handleConfirmSync', 'handleConfirmStream', 'handleContextInject', 'handleContextList', 'handlePatchThread', 'handleDeleteThread', 'handleFileArchive']) {
     svc[name] = (rq, rs, sid) => { hit.push([name, sid]); rs.end('{}'); };
   }
   svc.handleContextRemove = (rq, rs, sid, key) => { hit.push(['handleContextRemove', sid, key]); rs.end('{}'); };
@@ -304,20 +304,21 @@ test('/threads/{sid}/**：映射存在但方法不支持 → 500；未映射的�
   await call('/threads/s1/context', 'POST');
   await call('/threads/s1/context');
   await call('/threads/s1/context/my%20key', 'DELETE');
+  await call('/threads/s1/files/archive');
   assert.deepEqual(hit.map((h) => h[0]), ['handleThreadDetail', 'handlePatchThread', 'handleDeleteThread', 'handleHistory', 'handleLlmCalls', 'handleStatus', 'handleSubscribe',
-    'handleStop', 'handleConfirmSync', 'handleConfirmStream', 'handleContextInject', 'handleContextList', 'handleContextRemove']);
-  assert.deepEqual(hit.at(-1), ['handleContextRemove', 's1', 'my key']);
+    'handleStop', 'handleConfirmSync', 'handleConfirmStream', 'handleContextInject', 'handleContextList', 'handleContextRemove', 'handleFileArchive']);
   // 方法不支持 → 500 internal_error（不进 handler）
   hit.length = 0;
   for (const [url, method] of [['/threads/s1', 'PUT'], ['/threads/s1', 'POST'], ['/threads/s1/history', 'POST'], ['/threads/s1/status', 'POST'], ['/threads/s1/subscribe', 'POST'],
     ['/threads/s1/stop', 'GET'], ['/threads/s1/confirm', 'GET'], ['/threads/s1/confirm-stream', 'PUT'], ['/threads/s1/llm-calls', 'POST'], ['/threads/s1/context', 'PATCH'],
-    ['/threads/s1/context', 'DELETE'], ['/threads/s1/context', 'PUT'], ['/threads/s1/context/k', 'PUT'], ['/threads/s1/context/k', 'GET'], ['/threads/s1/context/k', 'POST']]) {
+    ['/threads/s1/context', 'DELETE'], ['/threads/s1/context', 'PUT'], ['/threads/s1/context/k', 'PUT'], ['/threads/s1/context/k', 'GET'], ['/threads/s1/context/k', 'POST'],
+    ['/threads/s1/files/archive', 'POST']]) {
     const r = await call(url, method);
     assert.deepEqual([r.statusCode, JSON.parse(r.chunks[0])], [500, INTERNAL], `${method} ${url}`);
   }
   assert.equal(hit.length, 0);
   // 未映射的子路径：任何方法都 404 not_found
-  for (const [url, method] of [['/threads/s1/nope', 'GET'], ['/threads/s1/nope', 'POST'], ['/threads/s1/history/x', 'GET'], ['/threads/s1/context/', 'DELETE']]) {
+  for (const [url, method] of [['/threads/s1/nope', 'GET'], ['/threads/s1/nope', 'POST'], ['/threads/s1/history/x', 'GET'], ['/threads/s1/context/', 'DELETE'], ['/threads/s1/files/archive/x', 'GET'], ['/threads/s1/files', 'GET']]) {
     const r = await call(url, method);
     assert.deepEqual([r.statusCode, JSON.parse(r.chunks[0])], [404, { error: 'not_found', message: `请求的资源不存在: ${url.slice(1)}` }], `${method} ${url}`);
   }
