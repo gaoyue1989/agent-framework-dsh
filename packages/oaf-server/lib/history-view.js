@@ -14,6 +14,7 @@
  * @module history-view
  */
 import { isJavaBlank } from '@oaf/oaf-contract/identity';
+import { stripInjectedSkills } from './user-skills.js';
 import { fallbackStageForTools, parseStageContent } from '@oaf/oaf-contract/stage-progress';
 import { formatUtcDateTime } from '@oaf/oaf-contract/time';
 import { callSummary } from '@oaf/oaf-contract/tool-summary';
@@ -231,8 +232,11 @@ export function toRoleContentList(nodes, { toolOutputMaxChars = TOOL_OUTPUT_MAX_
     if (user) {
       turnStageEnabled = stageProgressEnabled || m?.metadata?.[METADATA_STAGE_PROGRESS] === true;
     }
-    // user 消息的可见文本只保留用户自己敲的内容：上传文件的路径提示为框架自动追加，展示层剥离
-    const rawContent = user ? stripUploadHints(extractContentText(m)) : extractContentText(m);
+    // user 消息的可见文本只保留用户自己敲的内容：上传文件的路径提示与 /Skill 注入区块为框架
+    // 自动追加，展示层剥离（AF StateDataParser → stripInjectedSkills；[/Skill:Name] 引用标记保留）
+    const rawContent = user
+      ? stripInjectedSkills(stripUploadHints(extractContentText(m)))
+      : extractContentText(m);
     const generateReason = textOf(m?.metadata?.[METADATA_GENERATE_REASON]);
     const stopped = generateReason === 'INTERRUPTED';
     const directReturn = generateReason === 'TOOL_RETURN_DIRECT';

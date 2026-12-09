@@ -31,6 +31,7 @@ import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedH
 import { directMcpToolCall } from '@oaf/oaf-loader';
 import { buildChatUrl } from '@oaf/oaf-llm/openai-wire';
 import { managedRouteFromConfig } from '@oaf/oaf-llm';
+import { readFileSync } from 'node:fs';
 import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
@@ -57,6 +58,8 @@ import { MonitorService } from './monitor.js';
 import { UiContextStore, validateUpsertBody } from './ui-context.js';
 import { ModelCatalog, ModelConfigStore, SYSTEM_MODEL_ID, blankToNull, isSystemSelection, maskKey, normEffort, normKey,
   validateLengths, validateSamplingParams } from './model-catalog.js';
+import { SkillStateStore, UserSkillStore, injectSkillReferences, isValidSkillName, isValidUserId, isValidSkillFilePath,
+  parseSkillFrontmatter, parseSkillReferences, stripInjectedSkills } from './user-skills.js';
 import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
@@ -275,6 +278,28 @@ const MIGRATIONS = [
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ],
   },
+  {
+    version: 12,
+    name: 'oaf-server-skills-v12',
+    sql: [
+      // 用户 L4 技能（AF UserSkillService 的接口级兼容：独立表替代 agent_fs KV；
+      // deleted=1 即墓碑——包内同名技能回落时管理面可见）
+      `CREATE TABLE IF NOT EXISTS user_skill (
+         user_id VARCHAR(255) NOT NULL,
+         name VARCHAR(128) NOT NULL,
+         content MEDIUMTEXT NULL,
+         version INT NOT NULL DEFAULT 1,
+         deleted TINYINT(1) NOT NULL DEFAULT 0,
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+         PRIMARY KEY (user_id, name)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      // 包内技能 L2 开关（AF SkillManageService 的接口级兼容）
+      `CREATE TABLE IF NOT EXISTS package_skill_state (
+         name VARCHAR(128) NOT NULL PRIMARY KEY,
+         disabled TINYINT(1) NOT NULL DEFAULT 0
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
 ];
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
@@ -435,7 +460,7 @@ function fileFlagEnabled(name) {
   return BOOL_WORDS.get(String(raw).trim().toLowerCase()) ?? true;
 }
 /** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
-const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export']);
+const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export', 'user-skills']);
 /**
  * 会话消息轨的行键：对话链路的槽位键 `{会话 id}:{会话内部 id}`（AF Channel 形态 `{peer}:{gw-key}`，
  * 与 agent_state 的槽位键同值）；读取 / 删除走 5 形谓词，按会话 id 的任一分量都能命中。
@@ -849,6 +874,9 @@ class OafServerService extends Service {
     this.uiContextStore = undefined;
     /** 模型目录（/models 管理面 + 会话模型解析） */
     this.modelCatalog = undefined;
+    /** 用户 L4 技能 / 包内技能开关（/skills/users·available·parse-refs·manage） */
+    this.userSkillStore = undefined;
+    this.skillStateStore = undefined;
     this.lease = new TurnLeaseStore();
     this.stops = new TurnStopStore();
     this.runtimes = new Map();
@@ -951,6 +979,8 @@ class OafServerService extends Service {
     this.modelCatalog = new ModelCatalog(new ModelConfigStore(this.pool), systemLlmFromEnv(), {
       envFallbackModelId: process.env.LLM_FALLBACK_MODEL_ID ?? '',
     });
+    this.userSkillStore = new UserSkillStore(this.pool);
+    this.skillStateStore = new SkillStateStore(this.pool);
   }
 
   async [Service.dispose]() {
@@ -2610,7 +2640,7 @@ class OafServerService extends Service {
     register({ kind: 'exact', path: '/.well-known/agent-card.json', methods: ['GET'], handler: (req, res) => this.handleAgentCard(req, res) });
     register({ kind: 'exact', path: '/tools', methods: ['GET'], handler: (req, res) => this.handleTools(req, res) });
     register({ kind: 'exact', path: '/mcp', methods: ['GET'], handler: (req, res) => sendJson(res, 200, this.mcpSummaries()) });
-    register({ kind: 'exact', path: '/skills', handler: (req, res) => sendJson(res, 200, this.ctx.oafLoader?.skills ?? []) });
+    register({ kind: 'prefix', path: '/skills', methods: ['GET', 'POST', 'PUT', 'DELETE'], handler: (req, res) => this.handleSkills(req, res) });
 
     // 唯一对话入口；非 POST 落到 /threads/{sessionId}（sessionId = "chat"），与 Spring 的映射选择一致
     register({ kind: 'exact', path: '/threads/chat', handler: (req, res) => (req.method === 'POST' ? this.handleChat(req, res) : this.handleThreads(req, res)) });
@@ -2620,6 +2650,7 @@ class OafServerService extends Service {
 
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
+    register({ kind: 'exact', path: '/debug/user-skills', methods: ['GET'], handler: (req, res) => this.handleDebugMonitor(req, res) });
 
     // 模型管理（AF ModelController）：/models CRUD + default/fallback/test
     register({ kind: 'prefix', path: '/models', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], handler: (req, res) => this.handleModels(req, res) });
@@ -2657,12 +2688,147 @@ class OafServerService extends Service {
     }
   }
 
+  // ── 技能体系（AF SkillManageController / UserSkillController / SkillCatalogService）──
+
+  /** 全局目录视图（loader.skills）按启用集过滤后的 name → {description, displayName}。 */
+  catalogBriefs(disabledSet) {
+    const out = {};
+    for (const skill of this.ctx.oafLoader?.skills ?? []) {
+      if (skill?.name == null || skill.name === '') continue;
+      if (disabledSet.has(skill.name)) continue;
+      out[skill.name] = { description: String(skill.description ?? ''), displayName: String(skill.displayName ?? '') };
+    }
+    return out;
+  }
+
+  /** 技能主文件内容：L4 优先，回落包内 skills 目录的 SKILL.md；两侧无 → null。 */
+  readSkillContent(userId, name) {
+    const l4 = this.userSkillStore.findRow(userId, name);
+    const pkg = this.ctx.oafLoader?.skills?.find?.((s) => s?.name === name) ?? null;
+    return { l4, pkg };
+  }
+
+  async skillContentOf(userId, name) {
+    const { l4 } = this.readSkillContent(userId, name);
+    if (l4 != null && l4.deleted === 0) return { content: String(l4.content ?? ''), source: 'user' };
+    // 包内基线：skillsRoot/skills/{name}/SKILL.md（loader.config.configDir）
+    const configDir = this.ctx.oafLoader?.config?.configDir;
+    if (configDir != null) {
+      try {
+        const { readFileSync } = await import('node:fs');
+        return { content: readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8'), source: 'package' };
+      } catch { /* 包内无同名 */ }
+    }
+    return null;
+  }
+
+  /** /skills 路由分发（available / parse-refs / manage / toggle / users 端点组）。 */
+  async handleSkills(req, res) {
+    const path = requestPath(req);
+    const sub = path.replace(/^\/skills\/?/, '');
+    const segments = sub === '' ? [] : sub.split('/').map((seg) => decodeURIComponent(seg));
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const q = new URL(req.url, 'http://x').searchParams;
+    const json = (code, body) => this.json(res, code, body);
+    try {
+      // GET /skills —— 包内技能全集（含禁用标记；AF SkillManageController.list 处同形信息）
+      if (segments.length === 0 && method === 'GET') {
+        const disabled = await this.skillStateStore.disabledSet();
+        return json(200, (this.ctx.oafLoader?.skills ?? []).map((s) => ({ ...s, enabled: !disabled.has(s?.name) })));
+      }
+      // GET /skills/available —— 全局目录 + L4 合并（userId 空 = 全局）
+      if (segments[0] === 'available' && method === 'GET') {
+        // 生效 userId：X-User-Id 头优先（网关注入登录态），其次 ?userId=
+        const hdr = headerUserId(req);
+        const userId = !isJavaBlank(hdr) ? hdr : (q.get('userId') ?? '');
+        const disabled = await this.skillStateStore.disabledSet();
+        const briefs = this.catalogBriefs(disabled);
+        if (!isJavaBlank(userId)) {
+          const rows = await this.userSkillStore.listSkills(userId);
+          for (const row of rows) {
+            const brief = parseSkillFrontmatter(row.content);
+            briefs[row.name] = { description: brief.description, displayName: brief.displayName };
+          }
+        }
+        return json(200, Object.entries(briefs).map(([name, b]) => ({ name, ...b })));
+      }
+      // GET /skills/parse-refs —— /Skill 引用解析（预览）
+      if (segments[0] === 'parse-refs' && method === 'GET') {
+        const header = headerUserId(req);
+        const userId = !isJavaBlank(header) ? header : (q.get('userId') ?? '');
+        const disabled = await this.skillStateStore.disabledSet();
+        const briefs = this.catalogBriefs(disabled);
+        const enabledNames = new Set(Object.keys(briefs));
+        if (!isJavaBlank(userId)) for (const row of await this.userSkillStore.listSkills(userId)) enabledNames.add(row.name);
+        const skills = parseSkillReferences(q.get('message') ?? '', enabledNames, enabledNames);
+        return json(200, { skills, count: skills.length });
+      }
+      // GET /skills/manage —— 包内技能开关视图（SK4 入口）
+      if (segments[0] === 'manage' && segments.length === 1 && method === 'GET') {
+        const disabled = await this.skillStateStore.disabledSet();
+        return json(200, (this.ctx.oafLoader?.skills ?? []).map((s) => ({ name: s?.name, enabled: !disabled.has(s?.name) })));
+      }
+      // PUT /skills/{name}/toggle —— 包内开关翻转
+      if (segments.length === 2 && segments[1] === 'toggle' && method === 'PUT') {
+        return json(200, { name: segments[0], enabled: await this.skillStateStore.toggle(segments[0]) });
+      }
+      // /skills/users 端点组（AF UserSkillController；身份取 X-User-Id 头）
+      if (segments[0] === 'users') {
+        const header = headerUserId(req);
+        if (isJavaBlank(header)) return json(400, { error: 'missing_user_id', message: '缺少 X-User-Id 请求头' });
+        if (!isValidUserId(header)) return json(400, { error: 'invalid_user_id', message: '无效的用户标识' });
+        const name = segments[1] ?? '';
+        // GET /skills/users —— 我的技能索引
+        if (segments.length === 1 && method === 'GET') {
+          return json(200, { userId: header, skills: await this.userSkillStore.listSkills(header), tombstones: await this.userSkillStore.listTombstones(header) });
+        }
+        if (!isValidSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        // GET /skills/users/{name} —— 明细（L4 优先回落包内；两侧无 → 404）
+        if (segments.length === 2 && method === 'GET') {
+          const file = q.get('file');
+          if (file != null && !isJavaBlank(file) && !isValidSkillFilePath(file)) {
+            return json(400, { error: 'invalid_file_path', message: '无效的技能文件路径' });
+          }
+          const found = await this.skillContentOf(header, name);
+          if (found == null) return json(404, { error: 'not_found', message: `技能 '${name}' 在用户 ${header} 与包内均不存在` });
+          const row = await this.userSkillStore.findRow(header, name);
+          return json(200, {
+            userId: header, name, file: file == null || isJavaBlank(file) ? 'SKILL.md' : file,
+            content: found.content, source: found.source,
+            version: row != null && row.deleted === 0 ? Number(row.version) : null,
+            hasPackageBaseline: this.readSkillContent(header, name).pkg != null,
+          });
+        }
+        // PUT /skills/users/{name} —— 写主文件（upsert；action created/updated）
+        if (segments.length === 2 && method === 'PUT') {
+          const body = await readJson(req);
+          const content = String(body.content ?? '');
+          if (isJavaBlank(content)) return json(400, { error: 'invalid_config', message: 'content is required' });
+          const existed = await this.userSkillStore.findRow(header, name);
+          await this.userSkillStore.writeSkill(header, name, content);
+          return json(200, { userId: header, name, action: existed != null && existed.deleted === 0 ? 'updated' : 'created', version: Number(existed?.version ?? 0) + 1 });
+        }
+        // DELETE /skills/users/{name} —— 删除（包内同名 → 墓碑回落；L4 独有 → 硬删）
+        if (segments.length === 2 && method === 'DELETE') {
+          const hasBaseline = this.readSkillContent(header, name).pkg != null;
+          if (hasBaseline) await this.userSkillStore.softDelete(header, name);
+          else await this.userSkillStore.hardDelete(header, name);
+          return json(200, { userId: header, name, deleted: true, hasPackageBaseline: hasBaseline });
+        }
+      }
+      return sendNotFound(res, path);
+    } catch (err) {
+      return sendHttpError(res, err);
+    }
+  }
+
   // ── 运营监控（AF DebugApiController：GET /debug/monitor/*）──
 
   /** 五个监控端点。范围参数 userId / from / to 原样透传（空串 = 不限）；SQL 异常由服务层回 fail-soft 响应体。 */
   async handleDebugMonitor(req, res) {
     const path = requestPath(req);
-    const name = path.startsWith('/debug/monitor/') ? path.slice('/debug/monitor/'.length) : '';
+    const name = path.startsWith('/debug/monitor/') ? path.slice('/debug/monitor/'.length)
+      : (path.startsWith('/debug/') ? path.slice('/debug/'.length) : '');
     // 未映射的子路径：无 handler → 404（请求不进控制器）
     if (!DEBUG_MONITOR_ENDPOINTS.has(name)) return sendNotFound(res, path);
     const q = new URL(req.url, 'http://x').searchParams;
@@ -2671,6 +2837,13 @@ class OafServerService extends Service {
     const param = (key) => (q.has(key) ? q.get(key) : null);
     const scope = { userId: param('userId'), from: param('from'), to: param('to') };
     switch (name) {
+      case 'user-skills': {
+        const index = await this.userSkillStore.index();
+        return sendJson(res, 200, {
+          count: index.length,
+          users: index.map(({ userId, names }) => ({ userId, skillCount: names.length, updatedAt: '' })),
+        });
+      }
       case 'overview':
         return sendJson(res, 200, await this.monitor.overview(scope));
       case 'tools':
@@ -2968,9 +3141,35 @@ class OafServerService extends Service {
         return this.chatError(res, sessionId, 'preset_turn_conflict: presetTurn cannot be combined with message or fileIds');
       }
     }
-    const text = presetTurn ? String(presetTurn.question) : message;
+    let text = presetTurn ? String(presetTurn.question) : message;
     if (isJavaBlank(text) && fileIds.length === 0) {
       return this.chatError(res, sessionId, 'message or fileIds is required');
+    }
+    // /Skill 引用注入（AF SkillInjectionService.injectSkillReferences：白名单 = 本轮 skills）
+    if (!presetTurn) {
+      try {
+        const disabled = await this.skillStateStore.disabledSet();
+        const enabledNames = new Set(Object.keys(this.catalogBriefs(disabled)));
+        const userIdForSkills = headerUserId(req) ?? (body.userId != null ? String(body.userId) : null);
+        const l4Rows = new Map();
+        if (!isJavaBlank(userIdForSkills)) {
+          for (const row of await this.userSkillStore.listSkills(userIdForSkills)) {
+            enabledNames.add(row.name);
+            l4Rows.set(row.name, row.content);
+          }
+        }
+        const allKnown = new Set(enabledNames);
+        for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
+        const configDir = this.ctx.oafLoader?.config?.configDir;
+        text = injectSkillReferences(text, enabledNames, (name) => {
+          const l4 = l4Rows.get(name);
+          if (l4 != null) return l4;
+          if (configDir != null) return readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8');
+          throw new Error(`skill '${name}' not found`);
+        }, allKnown);
+      } catch (err) {
+        console.warn('[oaf-server] skill inject failed (skip):', err?.message ?? err);
+      }
     }
 
     // 网关 Header 优先 > 请求体 userId > 默认 debug-user

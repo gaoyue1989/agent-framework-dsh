@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T02:31:27.147Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T02:51:23.991Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 93　❌ 28　🚫 3　⏭️ 6　⬜ 95**
+**合计 225 例：✅ 98　❌ 23　🚫 3　⏭️ 6　⬜ 95**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**93 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**98 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -18,7 +18,7 @@
 | AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ⬜ |  |
 | AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ⬜ |  |
 
-## api-core（✅ 85 / ❌ 5 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
+## api-core（✅ 90 / ❌ 0 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
@@ -70,7 +70,7 @@
 | HA4 | HA4 SDK 合成提醒（后台子任务投递）不以 user 身份上屏 | ✅ |  |
 | HA5 | HA5 turn 执行中 history 即可见用户输入（回合起始归档） | ✅ |  |
 | HA6 | HA6 回合失败留痕：刷新后 history 可见失败原因（非孤儿提问） | ✅ |  |
-| HA7 | HA7 /Skill 注入区块不上屏：history 只显示用户原文 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| HA7 | HA7 /Skill 注入区块不上屏：history 只显示用户原文 | ✅ |  |
 | M1 | M1 TOOL_CALL_START 携带 ui 元数据 | ✅ |  |
 | — | M2/M3 UI 资源拉取与列表 | ✅ |  |
 | M4 | M4 卡片工具代理（app_only 经代理可调） | ✅ |  |
@@ -102,10 +102,10 @@
 | S9 | S9 首轮消息自动生成标题，手工标题后续不被覆盖 | ✅ |  |
 | SEC1 | SEC1 用户 A 会话对用户 B/匿名全端点不可见；B 的 chat 不得夺主 | ✅ |  |
 | SEC2 | SEC2 subscribe/confirm 非归属 404（拒绝发生在租约获取前） | ✅ |  |
-| SK1 | SK1 用户技能索引与明细端点契约 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| SK2 | SK2 /skills/available 按用户合并 L4：同名覆盖、独有补入、Header 优先、删除回落 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| SK3 | SK3 /skills/parse-refs 按用户合并解析 /Skill 引用 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| SK4 | SK4 禁用的包内技能不进 /available 与 parse-refs（恢复原状） | ❌ | TypeError: (intermediate value).find is not a function |
+| SK1 | SK1 用户技能索引与明细端点契约 | ✅ |  |
+| SK2 | SK2 /skills/available 按用户合并 L4：同名覆盖、独有补入、Header 优先、删除回落 | ✅ |  |
+| SK3 | SK3 /skills/parse-refs 按用户合并解析 /Skill 引用 | ✅ |  |
+| SK4 | SK4 禁用的包内技能不进 /available 与 parse-refs（恢复原状） | ✅ |  |
 | SKL-L1 | SKL-L1 会话级技能白名单收敛进 <available_skills>，下一轮恢复全部 | ✅ |  |
 | SKL-L2 | SKL-L2 /agui 未开启实例不被服务（缺省关闭装配） | ✅ |  |
 | SP1 | SP1 阶段进度兜底帧序 + 回放 + 历史 | ✅ |  |
