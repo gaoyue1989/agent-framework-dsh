@@ -75,6 +75,7 @@ SANDBOX_LIFECYCLE_E2E_HOOKS="${SANDBOX_LIFECYCLE_E2E_HOOKS:-false}" \
 AGENT_SERVICE_K8S_NAME="${AGENT_SERVICE_K8S_NAME:-oaf-e2e-agent}" \
 SANDBOX_SESSION_AGENT_ISOLATION="${SANDBOX_SESSION_AGENT_ISOLATION:-true}" \
 AGENT_AGUI_ENABLED="${AGENT_AGUI_ENABLED:-false}" \
+AGENT_JVM_OPTS="${AGENT_JVM_OPTS:-}" \
 DSH_HOME="$DSH_HOME_DIR" \
 node "$DSH_ROOT/node_modules/@deepseek-ai/dsh/lib/bin.js" --profile oaf-web > "$LOGS/agent-$NAME.log" 2>&1 &
 echo $! > "$RUNTIME/agent-$NAME.pid"

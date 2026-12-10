@@ -73,7 +73,7 @@ export const controlFrames = {
   error: (message, sessionId) => (sessionId === undefined
     ? { type: 'error', error: String(message) }
     : { type: 'error', error: String(message), session_id: sessionId }),
-  interrupted: () => ({ type: 'interrupted', reason: 'turn_interrupted' }),
+  interrupted: (reason = 'turn_interrupted') => ({ type: 'interrupted', reason }),
   cancelled: (sessionId, reason) => ({ type: 'cancelled', reason, session_id: sessionId }),
   // 换代提示帧（AF §4.4 T4 / V6⑧）：沙箱被懒删重建 / LRU 改绑后，对旧会话的首个 turn 提示
   sandboxRebuilt: (sessionId) => ({

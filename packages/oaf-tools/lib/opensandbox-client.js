@@ -86,16 +86,17 @@ export async function deleteSandbox({ baseUrl, apiKey, sandboxId, timeoutMs = 30
   throw new SandboxHttpError(res.status, res.body.toString('utf8').slice(0, 200));
 }
 
-/** 续期（T2/T3 信号）；返回新 expiresAt 或 null（404 = 已被 GC，配额即时释放）。 */
-export async function renewExpiration({ baseUrl, apiKey, sandboxId, timeoutSec, timeoutMs = 30_000 }) {
+/** 续期（T2/T3 信号）；返回新 expiresAt 或 null（404/410 = 已被 GC，配额即时释放）。 */
+export async function renewExpiration({ baseUrl, apiKey, sandboxId, timeoutSec, expiresAt = null, timeoutMs = 30_000 }) {
+  const targetExpiresAt = expiresAt ?? new Date(Date.now() + Math.max(1, Number(timeoutSec) || 60) * 1000).toISOString();
   const res = await httpCall(`${baseUrl}/v1/sandboxes/${sandboxId}/renew-expiration`, {
     method: 'POST', headers: { ...authHeaders(apiKey), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ durationSeconds: timeoutSec }), timeoutMs,
+    body: JSON.stringify({ expiresAt: targetExpiresAt }), timeoutMs,
   });
   if (res.status === 200 || res.status === 204) {
-    try { return JSON.parse(res.body.toString('utf8')).expiresAt ?? null; } catch { return null; }
+    try { return JSON.parse(res.body.toString('utf8')).expiresAt ?? targetExpiresAt; } catch { return targetExpiresAt; }
   }
-  if (res.status === 404) return null;
+  if (res.status === 404 || res.status === 410) return null;
   throw new SandboxHttpError(res.status, res.body.toString('utf8').slice(0, 200));
 }
 
@@ -130,7 +131,7 @@ export async function pingAlive({ baseUrl, apiKey, sandboxId, execdPort = EXECD_
  * 容器内命令执行（POST /command，NDJSON 事件流逐行）。
  * @returns {Promise<{exitCode: number|null, stdout: string, stderr: string}>}
  */
-export async function execCommand({ baseUrl, apiKey, sandboxId, command, execdPort = EXECD_PORT_DEFAULT, timeoutMs = 120_000 }) {
+export async function execCommand({ baseUrl, apiKey, sandboxId, command, execdPort = EXECD_PORT_DEFAULT, timeoutMs = 240_000 }) {
   const base = await resolveProxyBase({ baseUrl, apiKey, sandboxId, execdPort });
   const res = await httpCall(`${base}/command`, {
     method: 'POST',

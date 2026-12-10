@@ -63,6 +63,8 @@ import { ModelCatalog, ModelConfigStore, SYSTEM_MODEL_ID, blankToNull, isSystemS
   validateLengths, validateSamplingParams } from './model-catalog.js';
 import { SkillStateStore, UserSkillStore, injectSkillReferences, isValidSkillName, isValidUserId, isValidSkillFilePath,
   parseSkillFrontmatter, parseSkillReferences, stripInjectedSkills } from './user-skills.js';
+import { SandboxBindingStore } from './sandbox-binding-store.js';
+import { DbSandboxLifecycleManager, parseJvmProp } from './sandbox-lifecycle.js';
 import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
@@ -329,6 +331,31 @@ const MIGRATIONS = [
          requested_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
          KEY idx_turn_stop_reply (reply_id),
          KEY idx_turn_stop_requested (requested_at)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
+  {
+    version: 15,
+    name: 'oaf-server-sandbox-binding-v15',
+    sql: [
+      `CREATE TABLE IF NOT EXISTS sandbox_user (
+         user_key VARCHAR(255) NOT NULL PRIMARY KEY,
+         binding_count INT NOT NULL DEFAULT 0,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+      `CREATE TABLE IF NOT EXISTS sandbox_binding (
+         id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+         user_key VARCHAR(255) NOT NULL,
+         session_id VARCHAR(255) NOT NULL,
+         sandbox_id VARCHAR(128) NOT NULL,
+         expires_at DATETIME(3) NOT NULL,
+         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+         UNIQUE KEY uk_session (session_id),
+         UNIQUE KEY uk_sandbox (sandbox_id),
+         KEY idx_user (user_key, expires_at),
+         KEY idx_expiry (expires_at)
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
     ],
   },
@@ -799,13 +826,16 @@ class SessionContextStore {
  */
 class TurnLeaseStore {
   #holders = new Map();
+  #holderStartedAt = new Map();
   #waiters = new Map();
   #timers = new Map();
 
-  constructor(pool, { ttlSeconds = 60, renewIntervalSeconds = 20 } = {}) {
+  constructor(pool, { ttlSeconds = 60, renewIntervalSeconds = 20, maxLifetimeMinutes = 120, onMaxLifetimeExceeded = null } = {}) {
     this.pool = pool;
     this.ttlSeconds = ttlSeconds;
     this.renewIntervalSeconds = renewIntervalSeconds;
+    this.maxLifetimeMinutes = maxLifetimeMinutes;
+    this.onMaxLifetimeExceeded = onMaxLifetimeExceeded;
   }
 
   async tryAcquire(sessionId) {
@@ -815,6 +845,7 @@ class TurnLeaseStore {
         'INSERT INTO turn_lease (session_id, token, expires_at, created_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))',
         [sessionId, token, this.ttlSeconds]);
       this.#holders.set(sessionId, token);
+      this.#holderStartedAt.set(sessionId, Date.now());
       this.#startRenew(sessionId, token);
       return token;
     } catch (err) {
@@ -834,6 +865,7 @@ class TurnLeaseStore {
         'INSERT INTO turn_lease (session_id, token, expires_at, created_at) VALUES (?, ?, DATE_ADD(NOW(3), INTERVAL ? SECOND), NOW(3))',
         [sessionId, token, this.ttlSeconds]);
       this.#holders.set(sessionId, token);
+      this.#holderStartedAt.set(sessionId, Date.now());
       this.#startRenew(sessionId, token);
       return token;
     } catch (err) {
@@ -842,10 +874,28 @@ class TurnLeaseStore {
     }
   }
 
-  /** 持锁心跳：条件 UPDATE（token 匹配才续）；租约丢失（接管）即停心跳并清本地标记。 */
+  /** 持锁心跳：条件 UPDATE（token 匹配才续）；超过 maxLifetimeMinutes 物理删行并触发中断（L12）。 */
   #startRenew(sessionId, token) {
     if (this.#timers.has(sessionId)) return;
+    const maxLifeMs = this.maxLifetimeMinutes > 0 ? this.maxLifetimeMinutes * 60_000 : 0;
     const timer = setInterval(() => {
+      const startedAt = this.#holderStartedAt.get(sessionId) ?? Date.now();
+      if (maxLifeMs > 0 && (Date.now() - startedAt) >= maxLifeMs) {
+        this.#stopRenew(sessionId, token);
+        if (this.#holders.get(sessionId) === token) {
+          this.#holders.delete(sessionId);
+          this.#holderStartedAt.delete(sessionId);
+        }
+        for (const wake of this.#waiters.get(sessionId) ?? []) wake();
+        this.pool.query('DELETE FROM turn_lease WHERE session_id = ? AND token = ?', [sessionId, token])
+          .catch(() => {})
+          .finally(() => {
+            if (this.onMaxLifetimeExceeded) {
+              Promise.resolve(this.onMaxLifetimeExceeded(sessionId, token)).catch(() => {});
+            }
+          });
+        return;
+      }
       this.pool.query(
         'UPDATE turn_lease SET expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE session_id = ? AND token = ?',
         [this.ttlSeconds, sessionId, token]).then(([result]) => {
@@ -869,7 +919,10 @@ class TurnLeaseStore {
     if (token == null) return;
     this.#stopRenew(sessionId, token);
     const wasLocal = this.#holders.get(sessionId) === token;
-    if (wasLocal) this.#holders.delete(sessionId);
+    if (wasLocal) {
+      this.#holders.delete(sessionId);
+      this.#holderStartedAt.delete(sessionId);
+    }
     for (const wake of this.#waiters.get(sessionId) ?? []) wake();
     try {
       await this.pool.query('DELETE FROM turn_lease WHERE session_id = ? AND token = ?', [sessionId, token]);
@@ -1066,10 +1119,25 @@ class OafServerService extends Service {
     await ensureDatabase(poolOpts);
     this.pool = createPool(poolOpts);
     await migrate(this.pool, MIGRATIONS, 'oaf_schema_version_oaf_server');
-    // AF TurnLeaseStore 配置（AgentScopeConfig）：TTL 60s / 续租 20s（AGENT_CLEANUP_TURN_LEASE_*）
+    // AF TurnLeaseStore 配置（AgentScopeConfig）：TTL 60s / 续租 20s / 硬寿命 120m（支持 AGENT_JVM_OPTS 覆盖）
+    const maxLifetimeMinutes = parseJvmProp(
+      process.env.AGENT_JVM_OPTS,
+      'agent.cleanup.turn-lease-max-lifetime-minutes',
+      Number(process.env.AGENT_CLEANUP_TURN_LEASE_MAX_LIFETIME_MINUTES ?? 120),
+    );
     this.lease = new TurnLeaseStore(this.pool, {
       ttlSeconds: Number(process.env.AGENT_CLEANUP_TURN_LEASE_TTL_SECONDS ?? 60),
       renewIntervalSeconds: Number(process.env.AGENT_CLEANUP_TURN_LEASE_RENEW_SECONDS ?? 20),
+      maxLifetimeMinutes,
+      onMaxLifetimeExceeded: (sessionId) => {
+        // AF TurnLeaseGuard / L12 契约：硬寿命到期仅物理删行并停止续租，不强杀执行线程；
+        // 标记 leaseLostReason，后续事件/收尾时按 TurnFinalizer.stopIfLeaseLost 发 interrupted(max_lifetime_exceeded)
+        console.warn(`[oaf-server] turn lease max_lifetime_exceeded, row evicted (sid=${sessionId})`);
+        const rt = this.runtimes.get(sessionId);
+        if (rt && rt.turnOpen) {
+          rt.leaseLostReason = 'max_lifetime_exceeded';
+        }
+      },
     });
     this.stops = new TurnStopStore(this.pool);
     this.store = new SessionStore(this.pool);
@@ -1111,7 +1179,11 @@ class OafServerService extends Service {
       this.ctx.oafTools.facadeHooks.sandboxReadOf = async (sessionId, requested) => {
         const world = this.sandboxWorld;
         if (!world) return null;
-        const binding = world.manager.bindingOf(String(sessionId));
+        const sbxSid = this.runtimes.get(String(sessionId))?.sandboxSessionId ?? String(sessionId);
+        let binding = world.manager.bindingOf(sbxSid);
+        if (binding == null && world.manager.config.enabled) {
+          binding = await world.bindingStore.findBySession(sbxSid).catch(() => null);
+        }
         if (binding == null) return { error: `sandbox mode: file not readable in sandbox workspace: ${requested} (make sure the file exists under /workspace; check the path with list_files)` };
         let containerPath;
         try {
@@ -2109,19 +2181,33 @@ class OafServerService extends Service {
     const s = rt.turnState;
     let frames = [];
     if (s && rt.turnOpen) {
-      frames = settledEventFrames(s, event);
-      if (event.type === 'turn/end' && (rt.terminalEmitted || rt.asking)) {
-        // 源流已以 error 终态收尾、或挂起段已以 AGENT_END 收尾：这里只做清理，不再出帧
-      } else if (event.type === 'turn/end' && rt.stopRequested) {
-        // 用户停止：SDK 的中断恢复话术不上屏（不出 AGENT_RESULT），AGENT_END 前落一条 cancelled 终态帧
-        rt.stopRequested = false;
-        const turnId = rt.turnId;
-        await this.emitFrames(rt, [
-          { type: 'cancelled', reason: 'user_stopped', replyId: turnId, session_id: sessionId, turnId },
-          ...frames.filter((f) => f.type === 'AGENT_END'),
-        ]);
-      } else if (frames.length) {
-        await this.emitFrames(rt, frames);
+      if (rt.leaseLostReason) {
+        // AF TurnFinalizer.stopIfLeaseLost：租约硬寿命到期/丢失后不再落库或发 done，仅向在途流发 interrupted 帧并关流
+        if (!rt.leaseLostNotified) {
+          rt.leaseLostNotified = true;
+          const payload = { type: 'interrupted', reason: rt.leaseLostReason, session_id: sessionId };
+          for (const w of [...rt.writers]) {
+            w.control(payload);
+            w.end();
+            rt.writers.delete(w);
+          }
+        }
+      } else {
+        frames = settledEventFrames(s, event);
+        if (event.type === 'turn/end' && (rt.terminalEmitted || rt.asking)) {
+          // 源流已以 error 终态收尾、或挂起段已以 AGENT_END 收尾：这里只做清理，不再出帧
+        } else if (event.type === 'turn/end' && rt.stopRequested) {
+          // 用户停止：SDK 的中断恢复话术不上屏（不出 AGENT_RESULT），AGENT_END 前落一条 cancelled 终态帧
+          rt.stopRequested = false;
+          rt.turnCancelled = true;
+          const turnId = rt.turnId;
+          await this.emitFrames(rt, [
+            { type: 'cancelled', reason: 'user_stopped', replyId: turnId, session_id: sessionId, turnId },
+            ...frames.filter((f) => f.type === 'AGENT_END'),
+          ]);
+        } else if (frames.length) {
+          await this.emitFrames(rt, frames);
+        }
       }
     }
     if (event.type === 'user/message') {
@@ -2169,8 +2255,7 @@ class OafServerService extends Service {
    */
   async endTurn(rt) {
     rt.turnOpen = false;
-    // T2 续期通道：turn 终态即刷绑定（renew + touch；renew 404 → 懒剔除释放配额）
-    await this.sandboxWorld?.manager.flushOnTurnEnd(rt.sessionId).catch(() => {});
+    const sbxSid = rt.sandboxSessionId ?? rt.sessionId;
     // 放锁前先圈定本轮的流：放锁后排队中的下一轮即可开跑并登记它的流，不能被这里迟到关掉
     const writers = [...rt.writers];
     await (rt.writeChain ?? Promise.resolve());
@@ -2182,6 +2267,13 @@ class OafServerService extends Service {
     await this.eventStore.finishTurn(rt.sessionId).catch((err) => console.error('[oaf-server] finishTurn:', err));
     // 会话消息轨先于放锁刷完：流收尾后立刻读 history，归档行须已齐（否则整段只是 state 尾部）
     await this.flushArchive(rt);
+    // 被用户停止的 turn：落 INTERRUPTED 留痕（history 末轮 assistant =「（本次回复已被用户停止）」+ stopped 徽标）
+    if (rt.stopRequested || rt.turnCancelled) {
+      rt.turnCancelled = false;
+      await this.archive.archiveTurnStopped(rt.sessionId, rt.turnId).catch((err) => {
+        console.warn('[oaf-server] archiveTurnStopped failed:', err?.message ?? err);
+      });
+    }
     rt.callNodes.clear();
     await this.stops.consume(rt.sessionId, rt.turnId);
     // 意图行先于放锁清理：否则放锁后的一瞬 /status 会把「意图仍在」读成排队中的 working
@@ -2192,6 +2284,8 @@ class OafServerService extends Service {
       w.end();
       rt.writers.delete(w);
     }
+    // T2 续期通道（对位 AF TurnFinalizer postCloseCleanup：关流后终刷 renew + touch；renew 404 → 懒剔除释放配额）
+    await this.sandboxWorld?.manager.flushOnTurnEnd(sbxSid).catch(() => {});
     this.scheduleMemoryFlush(rt);
   }
 
@@ -2409,9 +2503,11 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
+  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
+    rt.sandboxSessionId = sandboxSessionId ?? sessionId;
+    const sbxSid = rt.sandboxSessionId;
     rt.externalPrefix = externalPrefix;
     // 会话生效模型解析（AF SessionModelMiddleware）：绑定托管模型 → 动态挂路由；
     // 空 / system / 已删除 → 系统（rt.routeName 不设）
@@ -2444,25 +2540,29 @@ class OafServerService extends Service {
     rt.leaseToken = token;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
+    rt.turnCancelled = false;
     rt.turnState = createTurnSerializer({ sessionId, turnId: replyId, createdAtMs: Date.now(), uiByTool: this.uiByTool() });
     rt.turnState.stageEnabled = this.stageProgressEnabled();
     this.armDirectReturn(rt.turnState);
     if (writer) rt.writers.add(writer);
     rt.turnOpen = true;
+    rt.leaseLostReason = null;
+    rt.leaseLostNotified = false;
     try {
       // 沙箱档：未预检入口（confirm 恢复轮等）在此补绑定；换代标记 → 换代提示帧（本轮帧首位）
       if (this.sandboxWorld && !preset) {
         if (!sandboxPrechecked) {
           try {
-            await this.sandboxAcquire(sessionId, userId);
+            await this.sandboxAcquire(sbxSid, userId);
           } catch (err) {
             if (err?.code === 'user_quota_exhausted') throw new Error(`user_quota_exhausted: quota ${err.quota} exhausted`);
-            console.warn(`[sandbox] acquire failed, fail-open (sid=${sessionId}): ${err?.message ?? err}`);
+            console.warn(`[sandbox] acquire failed, fail-open (sid=${sbxSid}): ${err?.message ?? err}`);
           }
         }
-        if (this.sandboxWorld.manager.popSandboxRebuilt(sessionId) && writer) {
+        if (this.sandboxWorld.manager.popSandboxRebuilt(sbxSid) && writer) {
           writer.control(controlFrames.sandboxRebuilt(sessionId));
         }
+        this.sandboxWorld.manager.onTurnStart(sbxSid);
       }
       await this.store.upsertSessionUser(sessionId, userId);
       await this.directReturnsOf(rt);
@@ -2480,8 +2580,8 @@ class OafServerService extends Service {
       const { injected, imageContent } = await this.materializeFiles(sessionId, userId, fileIds, rt.workspace);
       // 沙箱档注入（物化后）：uploads/ 回注容器 + L4 技能物化（AF 幂等注入；失败不阻断对话）；
       // 本轮 fileIds 注入完成 → 挂账转正（X8 pending 模型）
-      if (this.sandboxWorld && this.sandboxWorld.manager.bindingOf(sessionId) != null) {
-        await this.sandboxHydrate(sessionId, userId, this.sandboxWorld.manager.bindingOf(sessionId).sandboxId).catch((err) => {
+      if (this.sandboxWorld && this.sandboxWorld.manager.bindingOf(sbxSid) != null) {
+        await this.sandboxHydrate(sessionId, userId, this.sandboxWorld.manager.bindingOf(sbxSid).sandboxId).catch((err) => {
           console.warn(`[sandbox] hydrate failed (sid=${sessionId}): ${err?.message ?? err}`);
         });
         if (fileIds.length > 0) {
@@ -2539,7 +2639,7 @@ class OafServerService extends Service {
       const sandboxTools = createSandboxTools({
         client: this.sandboxWorld.client,
         world: this.sandboxWorld.manager,
-        sessionOf: () => rt.sessionId,
+        sessionOf: () => rt.sandboxSessionId ?? rt.sessionId,
       });
       rt.scopedToolDisposers.push(...sandboxTools.map((tool) => rt.agent.ctx.tools.register(tool)));
     }
@@ -2556,27 +2656,47 @@ class OafServerService extends Service {
     return dir;
   }
 
-  /** 沙箱世界装配（AF OpenSandboxClientOptions + SandboxLifecycleManager 的 env 绑定）。 */
+  /** 沙箱世界装配（AF OpenSandboxClientOptions + DbSandboxLifecycleManager + SandboxBindingStore）。 */
   initSandboxWorld() {
     const rawBase = String(process.env.OPENSANDBOX_SERVER_URL ?? '').trim();
     const baseUrl = rawBase === '' ? '' : (/^https?:\/\//.test(rawBase) ? rawBase : `http://${rawBase}`);
     const apiKey = String(process.env.OPENSANDBOX_API_KEY ?? '');
     const execdPort = Number(process.env.OPEN_SANDBOX_EXECD_PORT ?? 44772);
     const client = { baseUrl, apiKey, execdPort, image: process.env.OPENSANDBOX_IMAGE ?? OPEN_SANDBOX_IMAGE_DEFAULT };
-    const manager = new SandboxLifecycleManager({
-      create: (p) => createSandbox({ baseUrl, apiKey, image: client.image, timeoutSec: p.timeoutSec, poolRef: p.poolRef, metadata: p.metadata }),
+    const lifecycleRaw = String(process.env.SANDBOX_LIFECYCLE_ENABLED ?? 'true').trim().toLowerCase();
+    const lifecycleEnabled = !['false', '0', 'no', 'off'].includes(lifecycleRaw);
+    const graceFloorSeconds = parseJvmProp(
+      process.env.AGENT_JVM_OPTS,
+      'agent.sandbox.lifecycle.grace-floor-seconds',
+      Number(process.env.SANDBOX_GRACE_FLOOR_SECONDS ?? 120),
+    );
+    const overageMinutes = parseJvmProp(
+      process.env.AGENT_JVM_OPTS,
+      'agent.sandbox.lifecycle.registry-overage-minutes',
+      Number(process.env.SANDBOX_REGISTRY_OVERAGE_MINUTES ?? 120),
+    );
+    const bindingStore = new SandboxBindingStore(this.pool);
+    const manager = new DbSandboxLifecycleManager({
+      bindingStore,
+      create: async (p) => {
+        const res = await createSandbox({ baseUrl, apiKey, image: client.image, timeoutSec: p.timeoutSec, poolRef: p.poolRef, metadata: p.metadata });
+        return { id: res.id, expiresAt: res.raw?.expiresAt ?? null };
+      },
       destroy: (p) => deleteSandbox({ baseUrl, apiKey, sandboxId: p.sandboxId }),
       renew: (p) => renewExpiration({ baseUrl, apiKey, sandboxId: p.sandboxId, timeoutSec: p.timeoutSec }),
       probe: (p) => pingAlive({ baseUrl, apiKey, sandboxId: p.sandboxId, execdPort }),
       config: {
+        enabled: lifecycleEnabled,
         quota: Number(process.env.SANDBOX_USER_QUOTA ?? 5),
         ttlMinutes: Number(process.env.SANDBOX_TIMEOUT_MINUTES ?? 30),
         renewIntervalSeconds: Number(process.env.SANDBOX_RENEW_INTERVAL_SECONDS ?? 60),
         confirmHoldMinutes: Number(process.env.SANDBOX_CONFIRM_HOLD_MINUTES ?? 20),
+        graceFloorSeconds,
+        overageMinutes,
         poolRef: process.env.SANDBOX_POOL_REF ?? '',
       },
     });
-    return { client, manager };
+    return { client, manager, bindingStore };
   }
 
   /** 沙箱绑定获取（预检 409 面；注入在 startTurn 的 materializeFiles 之后做——uploads 先物化才能回注）。 */
@@ -2617,15 +2737,9 @@ class OafServerService extends Service {
     }
   }
 
-  /** T3 续期通道：running / hold 中绑定周期续 TTL；renew 404 → 懒剔除（L17）。 */
+  /** T3 续期通道：running / hold 中绑定周期续 TTL；overage / renew 404 均由 registry.sweep 处理。 */
   async sandboxRenewPass() {
-    const world = this.sandboxWorld;
-    if (!world) return;
-    const view = world.manager.bindingsView({ turnRunningOf: (sid) => this.runtimes.get(String(sid))?.turnOpen === true });
-    for (const row of view) {
-      if (!row.turn_running) continue;
-      await world.manager.flushOnTurnEnd(row.session_id).catch(() => {});
-    }
+    await this.sandboxWorld?.manager.sweep();
   }
 
   // ── HITL 桥（C6，H1-H6）：pre-execute ask → approval/request 挂起 → /confirm 恢复 ──
@@ -2737,8 +2851,11 @@ class OafServerService extends Service {
     rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.turnOpen = true;
+    rt.leaseLostReason = null;
+    rt.leaseLostNotified = false;
     rt.terminalEmitted = false;
     rt.stopRequested = false;
+    rt.turnCancelled = false;
     rt.turnState = createTurnSerializer({ sessionId, turnId, createdAtMs: Date.now(), uiByTool: this.uiByTool() });
     // 恢复段沿用挂起前的调用台账：工具结果帧取名、兜底摘要去重、拒绝态都靠它
     if (prev) {
@@ -2753,6 +2870,16 @@ class OafServerService extends Service {
     }
     this.armDirectReturn(rt.turnState, prev);
     if (writer) rt.writers.add(writer);
+    // 沙箱档恢复轮：重验绑定（挂起期间可能被 GC/改绑 → L18b 换代提示帧）并恢复 T3 续期
+    if (this.sandboxWorld) {
+      await this.sandboxAcquire(sessionId, rt.userId).catch((err) => {
+        console.warn(`[sandbox] confirm resume acquire failed (sid=${sessionId}): ${err?.message ?? err}`);
+      });
+      if (this.sandboxWorld.manager.popSandboxRebuilt(sessionId) && writer) {
+        writer.control(controlFrames.sandboxRebuilt(sessionId));
+      }
+      this.sandboxWorld.manager.onTurnStart(sessionId);
+    }
     await this.eventStore.seedSeq(sessionId);
     // 恢复轮沿用挂起前的会话级白名单（AF：确认恢复轮重读同一条带名单的用户消息）；上下文重读——挂起期间的注入要带上
     rt.callIndex = 0;
@@ -3023,6 +3150,46 @@ class OafServerService extends Service {
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
     register({ kind: 'exact', path: '/debug/user-skills', methods: ['GET'], handler: (req, res) => this.handleDebugMonitor(req, res) });
+    // 沙箱生命周期调试面（AF DebugApiController）：GET /debug/sandbox-bindings
+    register({
+      kind: 'exact',
+      path: '/debug/sandbox-bindings',
+      methods: ['GET'],
+      handler: async (_req, res) => {
+        try {
+          if (!this.sandboxWorld) {
+            return this.json(res, 200, { enabled: false, reason: 'SANDBOX_ENABLED=false' });
+          }
+          return this.json(res, 200, await this.sandboxWorld.manager.debugView());
+        } catch (err) {
+          return sendHttpError(res, err);
+        }
+      },
+    });
+    // 沙箱清理 E2E 钩子（AF SandboxCleanupHookController）：仅 SANDBOX_LIFECYCLE_E2E_HOOKS=true 挂载，否则 404
+    if (['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_LIFECYCLE_E2E_HOOKS ?? '').trim().toLowerCase())) {
+      register({
+        kind: 'exact',
+        path: '/debug/sandbox-cleanup',
+        methods: ['POST'],
+        handler: async (req, res) => {
+          try {
+            const q = new URL(req.url, 'http://x').searchParams;
+            const rawDays = q.get('retentionDays') ?? '7';
+            const days = Number(rawDays);
+            if (!Number.isInteger(days) || days < 1 || days > 365) {
+              return this.json(res, 400, { error: 'invalid_retention_days', message: 'retentionDays must be between 1 and 365' });
+            }
+            if (!this.sandboxWorld) {
+              return this.json(res, 200, { enabled: false, reason: 'SANDBOX_ENABLED=false' });
+            }
+            return this.json(res, 200, await this.sandboxWorld.manager.runCleanup(days));
+          } catch (err) {
+            return sendHttpError(res, err);
+          }
+        },
+      });
+    }
 
     // 模型管理（AF ModelController）：/models CRUD + default/fallback/test
     register({ kind: 'prefix', path: '/models', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], handler: (req, res) => this.handleModels(req, res) });
@@ -3083,7 +3250,7 @@ class OafServerService extends Service {
   }
 
   async skillContentOf(userId, name) {
-    const { l4 } = this.readSkillContent(userId, name);
+    const l4 = await this.userSkillStore.findRow(userId, name);
     if (l4 != null && l4.deleted === 0) return { content: String(l4.content ?? ''), source: 'user' };
     // 包内基线：skillsRoot/skills/{name}/SKILL.md（loader.config.configDir）
     const configDir = this.ctx.oafLoader?.config?.configDir;
@@ -3120,7 +3287,10 @@ class OafServerService extends Service {
         }
       }
       const world = this.sandboxWorld;
-      const binding = world != null ? world.manager.bindingOf(sessionId) : null;
+      let binding = world != null ? world.manager.bindingOf(sessionId) : null;
+      if (binding == null && world?.manager.config.enabled) {
+        binding = await world.bindingStore.findBySession(sessionId).catch(() => null);
+      }
       if (binding == null) return sendJson(res, 404, { error: 'sandbox_not_found' });
       const { baseUrl, apiKey, execdPort } = world.client;
       // 读现值 → 合并（键行覆盖/追加；其余行原样保留——镜像 PATH 行不丢）
@@ -3232,15 +3402,19 @@ class OafServerService extends Service {
           return json(200, {
             userId: header, name, file: file == null || isJavaBlank(file) ? 'SKILL.md' : file,
             content: found.content, source: found.source,
+            hasUserOverride: row != null && row.deleted === 0,
             version: row != null && row.deleted === 0 ? Number(row.version) : null,
             hasPackageBaseline: this.readSkillContent(header, name).pkg != null,
           });
         }
         // PUT /skills/users/{name} —— 写主文件（upsert；action created/updated）
         if (segments.length === 2 && method === 'PUT') {
-          const body = await readJson(req);
+          const body = await readJson(req, 2 * 1024 * 1024);
           const content = String(body.content ?? '');
-          if (isJavaBlank(content)) return json(400, { error: 'invalid_config', message: 'content is required' });
+          if (isJavaBlank(content)) return json(400, { error: 'empty_content', message: 'content is required' });
+          if (Buffer.byteLength(content, 'utf8') > 1024 * 1024) {
+            return json(413, { error: 'content_too_large', message: '文件内容超过 1MB 限制' });
+          }
           const existed = await this.userSkillStore.findRow(header, name);
           await this.userSkillStore.writeSkill(header, name, content);
           // 沙箱档提示契约（X10）：管理面写入是 KV 权威写，容器内物化由下一 turn 注入完成
@@ -3249,8 +3423,9 @@ class OafServerService extends Service {
         // DELETE /skills/users/{name} —— 删除（包内同名 → 墓碑回落；L4 独有 → 硬删）
         if (segments.length === 2 && method === 'DELETE') {
           const hasBaseline = this.readSkillContent(header, name).pkg != null;
-          if (hasBaseline) await this.userSkillStore.softDelete(header, name);
-          else await this.userSkillStore.hardDelete(header, name);
+          // X11：管理面 DELETE 恒置墓碑（L4 独有技能亦然；deleted=1 行从合并视图消失，
+          // core SK「独有技能删除后不可见」语义不变）
+          await this.userSkillStore.softDelete(header, name);
           // X11 契约：deletedFiles=主文件数（PUT 只写 SKILL.md；.deleted 标记不计入）；
           // 墓碑带 clearHint（包内回落澄清）与「不会被回写落库」提示（同会话同代容器不删）
           return json(200, {
@@ -4525,9 +4700,10 @@ class OafServerService extends Service {
     switch (method) {
       case 'message/send': {
         const { text, userId, sessionId: metaSid } = this.parseA2aMessage(params?.message);
-        const sessionId = metaSid || randomUUID();
+        const effUser = userId ?? 'debug-user';
+        const sessionId = metaSid || (this.sandboxWorld ? effUser : randomUUID());
         const { ok, rt, error } = await this.startTurn({
-          sessionId, userId: userId ?? 'debug-user', text: text || '[A2A empty message]',
+          sessionId, sandboxSessionId: effUser, userId: effUser, text: text || '[A2A empty message]',
         });
         if (!ok) return replyError(-32002, error);
         const taskId = randomUUID();
@@ -4546,7 +4722,8 @@ class OafServerService extends Service {
       }
       case 'message/stream': {
         const { text, userId, sessionId: metaSid } = this.parseA2aMessage(params?.message);
-        const sessionId = metaSid || randomUUID();
+        const effUser = userId ?? 'debug-user';
+        const sessionId = metaSid || (this.sandboxWorld ? effUser : randomUUID());
         const taskId = randomUUID();
         SseWriter.open(res, 0);
         let closed = false;
@@ -4581,7 +4758,7 @@ class OafServerService extends Service {
           },
         };
         const { ok, error } = await this.startTurn({
-          sessionId, userId: userId ?? 'debug-user', text: text || '[A2A empty message]', writer: a2aWriter,
+          sessionId, sandboxSessionId: effUser, userId: effUser, text: text || '[A2A empty message]', writer: a2aWriter,
         });
         if (!ok) {
           res.write(`data:${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32002, message: error } })}\n\n`);

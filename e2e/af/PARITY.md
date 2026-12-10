@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-09T07:19:19.786Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:09:42.270Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 131　❌ 27　🚫 3　⏭️ 6　⬜ 58**
+**合计 225 例：✅ 160　❌ 24　🚫 3　⏭️ 6　⬜ 32**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**131 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**160 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -197,11 +197,11 @@
 | RT7 | RT7 上传经前缀（client_max_body_size 不阻拦常规上传） | ⬜ |  |
 | RT8 | RT8 endpoints 广告带前缀 + base_url（经真实 router 而非头注入） | ⬜ |  |
 
-## api-sandbox（✅ 24 / ❌ 4 / 🚫 0 / ⏭️ 1 / ⬜ 0，共 29）
+## api-sandbox（✅ 28 / ❌ 0 / 🚫 0 / ⏭️ 1 / ⬜ 0，共 29）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| STP1 | STP1 运行中 turn 停止全链路：202 受理 → cancelled 终态 → status/history 归档 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
+| STP1 | STP1 运行中 turn 停止全链路：202 受理 → cancelled 终态 → status/history 归档 | ✅ |  |
 | STP1b | STP1b 首事件前停止：不出现 409 turn_not_ready（oa-1110 #29 回归） | ✅ |  |
 | X-ENV-1 | X-ENV-1 接口写入 → 后续命令自动加载（execd 每条命令重读） | ✅ |  |
 | X-ENV-2 | X-ENV-2 合并更新：未修改的键保持生效 | ✅ |  |
@@ -211,11 +211,11 @@
 | X-ENV-6 | X-ENV-6 旧/新版 execd 均无法无损表达的值 → 400 | ✅ |  |
 | X-ENV-8 | X-ENV-8 发布失败 → 502 → sidecar 未推进 → 调用方重试收敛 | ✅ |  |
 | X1 | X1 沙箱模式启动与首个 create | ✅ |  |
-| X10 | X10 管理面 PUT 用户技能 → 下一 turn 物化进容器（mock fileOps 证据） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| X11 | X11 管理面 DELETE → tombstone 防复活（同会话同代容器 syncBack 仲裁）+ 物化不再投影 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoContain[2m([22m[32mexpected[39m[2m) // indexOf[22m |
+| X10 | X10 管理面 PUT 用户技能 → 下一 turn 物化进容器（mock fileOps 证据） | ✅ |  |
+| X11 | X11 管理面 DELETE → tombstone 防复活（同会话同代容器 syncBack 仲裁）+ 物化不再投影 | ✅ |  |
 | X15 | X15 Channel 链路（/threads/chat）per-user 技能物化（issue #52 回归） | ✅ |  |
 | X16 | X16 二进制上传注入后字节逐位一致（execd 原样落盘，无 base64 损坏） | ✅ |  |
-| X17 | X17 同名上传唯一化注入（_1 后缀，两份内容互不覆盖） | ❌ | Error: 同名文件未唯一化注入（_1 后缀缺失或互相覆盖；含恢复 turn 重试） |
+| X17 | X17 同名上传唯一化注入（_1 后缀，两份内容互不覆盖） | ✅ |  |
 | X18 | X18 投影新鲜度（PR-4b）：farm 关闭 = 包技能不投放，tar 回落已退役（E-SKILL-4） | ✅ |  |
 | X19 | X19 双会话并发沙箱 turn 互不干扰（#2849 单槽互踩回归） | ✅ |  |
 | X2 | X2 Shell 执行（受控白名单） | ✅ |  |
@@ -231,45 +231,45 @@
 | X8 | X8 pending 上限与用户隔离（沙箱挂账态专属） | ✅ |  |
 | X9 | X9 文件交付全链路（write→present→file_ready→下载） | ✅ |  |
 
-## api-sandbox-lifecycle（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 12，共 12）
+## api-sandbox-lifecycle（✅ 12 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 12）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| L1 | L1 配额上限：同 user 第 3 会话 user_quota_exhausted 可感知（SSE 帧或预检 409 同构载荷） | ⬜ |  |
-| L13 | L13 幽灵占额修正（PENDING 不变量）：计数偏大 + 陈旧 PENDING 注入 → 新会话 acquire 必须成功 | ⬜ |  |
-| L15 | L15 A2A 长任务不被抢 + 结束后停止续期（A2A 无 turn_lease 靠 updated_at 判 busy） | ⬜ |  |
-| L16 | L16 注册表超龄剔除：挂死 turn（SSE 断连）→ bornAt 超龄强制剔除 + 续期停止 | ⬜ |  |
-| L17 | L17 renew 404 剔除：mock 故障注入 → 注册表剔除 + 绑定懒剔除（配额即时释放） | ⬜ |  |
-| L2 | L2 chat 预检 409 + bindings 明细（state 字段区分执行中） | ⬜ |  |
-| L20 | L20 假 409 修正：过期死绑定不计入预检 → 放行 + exec 懒剔除后成功 | ⬜ |  |
-| L4 | L4 T2 turn 收尾刷新：renew-expiration 被调用（T2/stop 终刷） | ⬜ |  |
-| L5a | L5a T3 LLM-only 长轮次续期：无工具调用的长 turn 内 renew ≥ 1（turn 信号兜住 call 间隙） | ⬜ |  |
-| L5b | L5b T3 长 exec 命令续期：sleep 12s（> 2×RENEW）执行全程 renew ≥ 1 | ⬜ |  |
-| L6 | L6 create 透传 extensions.poolRef + L7 metadata.session_id 注入 | ⬜ |  |
-| L8 | L8 总开关回退：SANDBOX_LIFECYCLE_ENABLED=false → 超配额不抛异常、TTL 不刷新（行为=基线） | ⬜ |  |
+| L1 | L1 配额上限：同 user 第 3 会话 user_quota_exhausted 可感知（SSE 帧或预检 409 同构载荷） | ✅ |  |
+| L13 | L13 幽灵占额修正（PENDING 不变量）：计数偏大 + 陈旧 PENDING 注入 → 新会话 acquire 必须成功 | ✅ |  |
+| L15 | L15 A2A 长任务不被抢 + 结束后停止续期（A2A 无 turn_lease 靠 updated_at 判 busy） | ✅ |  |
+| L16 | L16 注册表超龄剔除：挂死 turn（SSE 断连）→ bornAt 超龄强制剔除 + 续期停止 | ✅ |  |
+| L17 | L17 renew 404 剔除：mock 故障注入 → 注册表剔除 + 绑定懒剔除（配额即时释放） | ✅ |  |
+| L2 | L2 chat 预检 409 + bindings 明细（state 字段区分执行中） | ✅ |  |
+| L20 | L20 假 409 修正：过期死绑定不计入预检 → 放行 + exec 懒剔除后成功 | ✅ |  |
+| L4 | L4 T2 turn 收尾刷新：renew-expiration 被调用（T2/stop 终刷） | ✅ |  |
+| L5a | L5a T3 LLM-only 长轮次续期：无工具调用的长 turn 内 renew ≥ 1（turn 信号兜住 call 间隙） | ✅ |  |
+| L5b | L5b T3 长 exec 命令续期：sleep 12s（> 2×RENEW）执行全程 renew ≥ 1 | ✅ |  |
+| L6 | L6 create 透传 extensions.poolRef + L7 metadata.session_id 注入 | ✅ |  |
+| L8 | L8 总开关回退：SANDBOX_LIFECYCLE_ENABLED=false → 超配额不抛异常、TTL 不刷新（行为=基线） | ✅ |  |
 
-## api-sandbox-lifecycle-multi（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 3，共 3）
-
-| ID | 用例 | 结果 | 说明 |
-|---|---|---|---|
-| M1 | M1 双副本并发 acquire 同 user：② CAS 串行化 + 计数==行数 | ⬜ |  |
-| M2 | M2 L21 多副本变体：他副本 ⑤c 改绑后，受害会话 P3 闲置重入被归属校验拦截（降级重建，不重连易主沙箱） | ⬜ |  |
-| M3 | M3 双副本并发 ⑤c：同 victim 至多一方改绑成功（updated_at 快照乐观校验，终审 d2） | ⬜ |  |
-
-## api-sandbox-lifecycle-reuse（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 10，共 10）
+## api-sandbox-lifecycle-multi（✅ 3 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 3）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| L10 | L10 debug 端点：绑定表 + turn_running（双事实源派生）正确 | ⬜ |  |
-| L11 | L11 定时清理：短保留窗口 + 测试钩子触发 → 过期行删 + count 重算 + 空锚行删（重跑幂等） | ⬜ |  |
-| L12 | L12 租约硬释放不误判：>1min 长命令执行中（turn_lease 已消失）⑤ 不改绑该会话 | ⬜ |  |
-| L14 | L14 被抢会话不重连易主沙箱：归属校验拦截 → 降级重建 + 换代提示帧 | ⬜ |  |
-| L18a | L18a 挂起保留窗：ask 挂起 → 保留窗内持续续期不可被 ⑤ 调度 → confirm 恢复同沙箱 | ⬜ |  |
-| L18b | L18b 保留窗过期：保留窗后 A 行可被 ⑤ 改绑，A 过期 confirm → 新 sandboxId + 换代提示帧 | ⬜ |  |
-| L19 | L19 同 user 继承残留（契约钉死）：LRU 复用后新会话可见旧会话工作区文件 | ⬜ |  |
-| L21 | L21 wrapReused 换代后历史上传件重注入（注入备忘失效，issue #413） | ⬜ |  |
-| L3 | L3 LRU 复用：占满后空闲行被继承（同 sandboxId + renew 计数 +1） | ⬜ |  |
-| L9 | L9 到期重建：/admin/destroy 模拟 GC → 下 turn 重建 + 新绑定（对 turn 透明） | ⬜ |  |
+| M1 | M1 双副本并发 acquire 同 user：② CAS 串行化 + 计数==行数 | ✅ |  |
+| M2 | M2 L21 多副本变体：他副本 ⑤c 改绑后，受害会话 P3 闲置重入被归属校验拦截（降级重建，不重连易主沙箱） | ✅ |  |
+| M3 | M3 双副本并发 ⑤c：同 victim 至多一方改绑成功（updated_at 快照乐观校验，终审 d2） | ✅ |  |
+
+## api-sandbox-lifecycle-reuse（✅ 10 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 10）
+
+| ID | 用例 | 结果 | 说明 |
+|---|---|---|---|
+| L10 | L10 debug 端点：绑定表 + turn_running（双事实源派生）正确 | ✅ |  |
+| L11 | L11 定时清理：短保留窗口 + 测试钩子触发 → 过期行删 + count 重算 + 空锚行删（重跑幂等） | ✅ |  |
+| L12 | L12 租约硬释放不误判：>1min 长命令执行中（turn_lease 已消失）⑤ 不改绑该会话 | ✅ |  |
+| L14 | L14 被抢会话不重连易主沙箱：归属校验拦截 → 降级重建 + 换代提示帧 | ✅ |  |
+| L18a | L18a 挂起保留窗：ask 挂起 → 保留窗内持续续期不可被 ⑤ 调度 → confirm 恢复同沙箱 | ✅ |  |
+| L18b | L18b 保留窗过期：保留窗后 A 行可被 ⑤ 改绑，A 过期 confirm → 新 sandboxId + 换代提示帧 | ✅ |  |
+| L19 | L19 同 user 继承残留（契约钉死）：LRU 复用后新会话可见旧会话工作区文件 | ✅ |  |
+| L21 | L21 wrapReused 换代后历史上传件重注入（注入备忘失效，issue #413） | ✅ |  |
+| L3 | L3 LRU 复用：占满后空闲行被继承（同 sandboxId + renew 计数 +1） | ✅ |  |
+| L9 | L9 到期重建：/admin/destroy 模拟 GC → 下 turn 重建 + 新绑定（对 turn 透明） | ✅ |  |
 
 ## ui（✅ 1 / ❌ 22 / 🚫 0 / ⏭️ 2 / ⬜ 0，共 25）
 
@@ -301,8 +301,8 @@
 | U7 | U7 刷新恢复（working 态续传） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
 | U8 | U8 刷新恢复（waiting_confirm 确认卡重建） | ⏭️ | 上游 skip/fixme |
 
-## ui-multi（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 1，共 1）
+## ui-multi（✅ 0 / ❌ 1 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 1）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| U9 | U9 多副本 LB 页面冒烟与刷新续传 | ⬜ |  |
+| U9 | U9 多副本 LB 页面冒烟与刷新续传 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |

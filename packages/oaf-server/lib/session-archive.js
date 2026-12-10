@@ -10,7 +10,7 @@
  *
  * @module session-archive
  */
-import { KIND_MESSAGE, archiveRecords, turnErrorNode } from './history-nodes.js';
+import { KIND_MESSAGE, archiveRecords, turnErrorNode, turnStoppedNode } from './history-nodes.js';
 
 const isBlank = (value) => value == null || String(value).trim() === '';
 
@@ -193,6 +193,12 @@ export class SessionMessageStore {
     if (isBlank(sessionId) || isBlank(message)) return;
     // 失败留痕可能先于该会话仍在排队的消息刷出：同样进写链，保证留痕行在消息行之后
     await this.enqueueWrite(sessionId, () => this.archiveBatchNow(sessionId, archiveRecords([turnErrorNode(turnId, message)]), null));
+  }
+
+  /** turn 被用户停止留痕（AF INTERRUPTED 恢复消息对位）；同写链串行，幂等 msg_id。 */
+  async archiveTurnStopped(sessionId, turnId) {
+    if (isBlank(sessionId)) return;
+    await this.enqueueWrite(sessionId, () => this.archiveBatchNow(sessionId, archiveRecords([turnStoppedNode(turnId)], turnId ?? null), null));
   }
 
   /**

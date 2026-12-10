@@ -138,8 +138,10 @@ export function historyNodes(events, {
       if (Object.keys(metadata).length > 0) node.metadata = metadata;
       out.push(node);
     } else if (event.type === 'assistant/message') {
+      // SDK 取消结算：event 顶层 interrupted=true（AF StateDataParser INTERRUPTED 分支的对位源）
+      const interrupted = d.interrupted === true;
       const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
-      if (blocks.length === 0) continue;
+      if (blocks.length === 0 && !interrupted) continue;
       const content = [];
       let direct = null;
       for (const block of blocks) {
@@ -164,6 +166,7 @@ export function historyNodes(events, {
         name: agentName,
         role: 'ASSISTANT',
         content,
+        ...(interrupted ? { metadata: { [METADATA_GENERATE_REASON]: 'INTERRUPTED' } } : {}),
       });
       if (direct) {
         // SDK 在最后一笔直返结果之后短路：收尾消息挂在它的结果节点之后；没有登记末笔调用时直接跟在助手消息之后
@@ -212,4 +215,17 @@ export function archiveRecords(nodes, replyId = null) {
 export function turnErrorNode(turnId, message) {
   const msgId = `${TURN_ERROR_NAME}:${turnId || uuidOf([TURN_ERROR_NAME, String(Math.random())])}`;
   return { id: msgId, name: TURN_ERROR_NAME, role: 'ASSISTANT', content: [{ type: 'text', text: message }] };
+}
+
+/**
+ * turn 被用户停止的留痕节点（AF SDK INTERRUPTED 恢复消息的对位）：content 留空，
+ * history 视图按 GENERATE_REASON=INTERRUPTED 渲染「（本次回复已被用户停止）」+ stopped 徽标。
+ * msg_id 固定 `__turn_stopped__:{turnId}`——同一回合重复收尾不重复落行。
+ */
+export function turnStoppedNode(turnId) {
+  const msgId = `__turn_stopped__:${turnId || uuidOf(['__turn_stopped__', String(Math.random())])}`;
+  return {
+    id: msgId, name: '__turn_stopped__', role: 'ASSISTANT', content: [],
+    metadata: { [METADATA_GENERATE_REASON]: 'INTERRUPTED' },
+  };
 }

@@ -119,10 +119,12 @@ export function createSandboxTools({ client, world, sessionOf, fns = {} }) {
       const wdPart = wd != null && String(wd).trim() !== '' ? `cd ${quoteSh(wd)} && ` : '';
       const effective = `${wdPart}${command}`;
       const wire = `sh -c ${quoteSh(effective)}`;
-      const timeoutSec = Math.max(1, Number(args.timeout) || 30);
+      // 未显式传 timeout 时放宽到 240s（对位 AF OpenSandbox.doExec：长命令 sleep 70/140 不应被 30s 截断）
+      const hasExplicitTimeout = args.timeout != null && Number.isFinite(Number(args.timeout)) && Number(args.timeout) > 0;
+      const timeoutMs = hasExplicitTimeout ? Number(args.timeout) * 1000 + 5000 : 240_000;
       const result = await io.execCommand({
         baseUrl: client.baseUrl, apiKey: client.apiKey, sandboxId: sandboxIdOf(),
-        command: wire, execdPort: client.execdPort, timeoutMs: timeoutSec * 1000 + 5000,
+        command: wire, execdPort: client.execdPort, timeoutMs,
       });
       // AF 线形态：结果文本 JSON 引号包裹（`"Exit code: 0\n\nhello-e2a"`，夹具实录同款）
       return { text: quoted(executeResultText(result)) };

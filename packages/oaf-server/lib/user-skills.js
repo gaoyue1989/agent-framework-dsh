@@ -174,18 +174,21 @@ export class UserSkillStore {
     this.pool = pool;
   }
 
-  /** 该用户的 L4 技能索引（name → {name, files, content, version}；tombstone 行不含）。 */
+  /** 该用户的 L4 技能索引（name → {name, files, content, version, adminOverride}；tombstone 行不含）。 */
   async listSkills(userId) {
     const [rows] = await this.pool.query(
       'SELECT name, content, version FROM user_skill WHERE user_id = ? AND deleted = 0 ORDER BY name ASC', [userId]);
-    return rows.map((r) => ({ name: r.name, files: ['SKILL.md'], content: r.content, version: Number(r.version ?? 1) }));
+    return rows.map((r) => ({ name: r.name, files: ['SKILL.md'], content: r.content, version: Number(r.version ?? 1), adminOverride: true }));
   }
 
-  /** 墓碑名列表（包内同名回落标记）。 */
+  /** 墓碑列表（AF UserSkillService.listTombstones 形状：{name, clearHint}）。 */
   async listTombstones(userId) {
     const [rows] = await this.pool.query(
       'SELECT name FROM user_skill WHERE user_id = ? AND deleted = 1 ORDER BY name ASC', [userId]);
-    return rows.map((r) => r.name);
+    return rows.map((r) => ({
+      name: r.name,
+      clearHint: '管理面重新写入（PUT /skills/users/{name}）或从包内下发（POST /skills/users/{name}/sync-from-package）会清除标记',
+    }));
   }
 
   /** 单个 L4（含墓碑行）。 */
