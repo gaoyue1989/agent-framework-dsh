@@ -75,4 +75,10 @@ export const controlFrames = {
     : { type: 'error', error: String(message), session_id: sessionId }),
   interrupted: () => ({ type: 'interrupted', reason: 'turn_interrupted' }),
   cancelled: (sessionId, reason) => ({ type: 'cancelled', reason, session_id: sessionId }),
+  // 换代提示帧（AF §4.4 T4 / V6⑧）：沙箱被懒删重建 / LRU 改绑后，对旧会话的首个 turn 提示
+  sandboxRebuilt: (sessionId) => ({
+    type: 'sandbox_rebuilt',
+    message: '沙箱已重建，未保存的工作区文件可能丢失',
+    session_id: sessionId,
+  }),
 };

@@ -6,6 +6,9 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./opensandbox-client": "./lib/opensandbox-client.js",
+    "./sandbox-tools": "./lib/sandbox-tools.js",
+    "./sandbox-world": "./lib/sandbox-world.js",
     "./package.json": "./package.json"
   },
   "files": [

@@ -50,6 +50,29 @@ export const AF_TOOL_SCHEMAS = {
       ]
     }
   },
+  "execute": {
+    "description": "Execute a shell command. Use for git, npm, build, test, and other terminal operations. Returns combined output and exit code. If a dedicated tool exists (e.g., read_file, write_file), you MUST use it instead of shell commands.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command to execute"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds (default: 30)"
+        },
+        "working_directory": {
+          "type": "string",
+          "description": "Working directory (relative to workspace root, optional)"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    }
+  },
   "get_current_time": {
     "description": "Returns the current time in a given IANA timezone.",
     "parameters": {

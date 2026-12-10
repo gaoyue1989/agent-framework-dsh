@@ -25,6 +25,7 @@
     "@oaf/oaf-common": "workspace:*",
     "@oaf/oaf-contract": "workspace:*",
     "@oaf/oaf-llm": "workspace:*",
-    "@oaf/oaf-loader": "workspace:*"
+    "@oaf/oaf-loader": "workspace:*",
+    "@oaf/oaf-tools": "workspace:*"
   }
 }

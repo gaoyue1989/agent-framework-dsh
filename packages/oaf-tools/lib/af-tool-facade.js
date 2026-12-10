@@ -13,7 +13,7 @@
  *
  * @module af-tool-facade
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool-catalog';
@@ -201,14 +201,30 @@ export function createAfToolFacade({ presentAsset, sessionIdOf, userIdOf, skills
       const raw = String(filePath ?? '');
       let bytes;
       let abs;
+      // 沙箱档路径（/workspace 前缀）不按本地工作区解析（AF norm 语义：剥前缀 + 拒 ..）
+      let sandboxPath = null;
       try {
         abs = fileTools.resolveInWorkspace(workspace, raw);
       } catch (err) {
-        return { text: `Error: ${err.message}`, error: true };
+        if (hooks.sandboxReadOf != null) sandboxPath = raw;
+        else return { text: `Error: ${err.message}`, error: true };
       }
       if (inline) bytes = Buffer.from(String(inline), 'base64');
-      else {
-        if (!existsSync(abs) || !statSync(abs).isFile()) return { text: `Error: file not found: ${raw}`, error: true };
+      else if (sandboxPath == null && abs != null && existsSync(abs) && statSync(abs).isFile()) {
+        bytes = readFileSync(abs);
+      } else {
+        // 沙箱档（本地缺失或 /workspace 前缀）：hook 决策——AF 文案错误 / Buffer 回灌本地工作区
+        const sb = hooks.sandboxReadOf ? await hooks.sandboxReadOf(sessionIdOf(exec), sandboxPath ?? raw) : null;
+        if (sb == null) return { text: `Error: file not found: ${raw}`, error: true };
+        if (typeof sb === 'object' && !Buffer.isBuffer(sb) && sb.error) return { text: `Error: ${sb.error}`, error: true };
+        if (!Buffer.isBuffer(sb)) return { text: `Error: file not found: ${raw}`, error: true };
+        // 回灌落点：剥 /workspace 前缀后的相对段（拒 .. 逃逸——与沙箱 fs 同口径）
+        const rel = (sandboxPath ?? raw).replace(/^\/workspace\/?/, '');
+        const segs = String(rel).split('/').filter((seg) => seg !== '' && seg !== '.');
+        if (segs.length === 0 || segs.some((seg) => seg === '..')) return { text: `Error: file not found: ${raw}`, error: true };
+        abs = path.join(workspace, ...segs);
+        mkdirSync(path.dirname(abs), { recursive: true });
+        writeFileSync(abs, sb);
         bytes = readFileSync(abs);
       }
       const fileName = path.basename(abs);

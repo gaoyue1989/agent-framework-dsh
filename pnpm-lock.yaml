@@ -113,6 +113,9 @@ importers:
       '@oaf/oaf-loader':
         specifier: workspace:*
         version: link:../oaf-loader
+      '@oaf/oaf-tools':
+        specifier: workspace:*
+        version: link:../oaf-tools
 
   packages/oaf-tools:
     dependencies:

@@ -129,12 +129,15 @@ class OafToolsService extends Service {
   registerTools() {
     const sessionIdOf = (exec) => this.currentSessionId(exec);
     const userIdOf = (exec) => (this.sessionUserOf ? this.sessionUserOf(sessionIdOf(exec)) : '') ?? '';
+    // 晚绑定 hook 面（oaf-server 在 init 时注入 sandboxReadOf 等沙箱回灌回调）
+    this.facadeHooks = {};
     this.facade = createAfToolFacade({
       presentAsset: (asset) => this.presentAsset(asset),
       sessionIdOf,
       userIdOf,
       skillsRoot: this.skillsRoot,
       memoryDirOf: (exec) => this.memoryDirOfSession(sessionIdOf(exec)),
+      hooks: this.facadeHooks,
     });
     // 与 dsh 原生工具重名的几个（web_fetch / web_search）不能在全局层重复登记：留给 oaf-server
     // 在挂载 agent 时按 agent 作用域注册（scoped 工具遮蔽同名全局工具）

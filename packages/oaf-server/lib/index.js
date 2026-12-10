@@ -31,7 +31,10 @@ import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedH
 import { directMcpToolCall } from '@oaf/oaf-loader';
 import { buildChatUrl } from '@oaf/oaf-llm/openai-wire';
 import { managedRouteFromConfig } from '@oaf/oaf-llm';
-import { readFileSync } from 'node:fs';
+import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
+import { createSandboxTools, OPEN_SANDBOX_IMAGE_DEFAULT, resolveInSandboxWorkspace } from '@oaf/oaf-tools/sandbox-tools';
+import { createSandbox, deleteSandbox, renewExpiration, pingAlive, uploadFile, downloadFile, fileInfo, execCommand } from '@oaf/oaf-tools/opensandbox-client';
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
@@ -954,6 +957,9 @@ const MIME_RULES = [
   { test: (m) => m.startsWith('text/'), exts: ['txt', 'md', 'csv', 'html', 'htm', 'json', 'xml', 'yaml', 'yml', 'log'] },
   { test: (m) => m === 'application/pdf', exts: ['pdf'] },
   { test: (m) => m.includes('openxmlformats') || m.startsWith('application/vnd.ms-'), exts: ['xlsx', 'docx', 'pptx', 'xls', 'doc', 'ppt'] },
+  // AF 默认清单补项：zip（OAF 配置包上传）+ Windows 别名 + MHTML 单文件网页
+  { test: (m) => m === 'application/zip' || m === 'application/x-zip-compressed', exts: ['zip'] },
+  { test: (m) => m === 'multipart/related' || m === 'application/x-mimearchive', exts: ['mht', 'mhtml'] },
 ];
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -1071,6 +1077,14 @@ class OafServerService extends Service {
     this.audit = new ToolAuditStore(this.pool);
     this.intent = new TurnIntentStore(this.pool);
     this.contextStore = new SessionContextStore(this.pool);
+    // 沙箱执行世界（AF SANDBOX_ENABLED 档）：生命周期管理器 + OpenSandbox 客户端 + T3 续期定时
+    if (['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase())) {
+      this.sandboxWorld = this.initSandboxWorld();
+      this.sandboxTimer = setInterval(() => {
+        this.sandboxRenewPass().catch((err) => console.warn('[sandbox] renew pass failed:', err?.message ?? err));
+      }, this.sandboxWorld.manager.config.renewIntervalSeconds * 1000);
+      this.sandboxTimer.unref?.();
+    }
     await this.initEventStore();
     this.installListeners();
     this.installHitlBridge();
@@ -1091,6 +1105,39 @@ class OafServerService extends Service {
     if (this.ctx.oafTools) this.ctx.oafTools.memoryAgentName = this.loaderAgentName();
     if (!this.memoryEnabled()) console.info('Memory fully disabled (agent.harness.memory-enabled=false)');
     this.ctx.oafTools.sessionUserOf = (sessionId) => this.runtimes.get(String(sessionId))?.userId ?? null;
+    // 沙箱档回灌 hook（present_file 本地缺失时从容器取回；X9/X23 交付链）
+    if (this.ctx.oafTools) {
+      this.ctx.oafTools.facadeHooks ??= {};
+      this.ctx.oafTools.facadeHooks.sandboxReadOf = async (sessionId, requested) => {
+        const world = this.sandboxWorld;
+        if (!world) return null;
+        const binding = world.manager.bindingOf(String(sessionId));
+        if (binding == null) return { error: `sandbox mode: file not readable in sandbox workspace: ${requested} (make sure the file exists under /workspace; check the path with list_files)` };
+        let containerPath;
+        try {
+          containerPath = resolveInSandboxWorkspace(requested);
+        } catch {
+          return { error: `sandbox mode: file not readable in sandbox workspace: ${requested} (make sure the file exists under /workspace; check the path with list_files)` };
+        }
+        const { baseUrl, apiKey, execdPort } = world.client;
+        try {
+          // stat 前置快速拒绝（X23：超限不发起传输；mock /files/info 不计 fileOps）
+          const maxBytes = Number(process.env.FILE_PRESENT_MAX_MB ?? 50) * 1024 * 1024;
+          const info = await fileInfo({ baseUrl, apiKey, sandboxId: binding.sandboxId, paths: [containerPath], execdPort });
+          const statSize = info?.[containerPath]?.size;
+          if (statSize != null && Number(statSize) > maxBytes) {
+            return { error: `file exceeds ${Number(process.env.FILE_PRESENT_MAX_MB ?? 50)}MB limit (stat ${statSize} bytes)` };
+          }
+        } catch { /* info 失败降级：由下载侧兜底 */ }
+        try {
+          const buf = await downloadFile({ baseUrl, apiKey, sandboxId: binding.sandboxId, path: containerPath, execdPort });
+          return buf == null ? { error: `sandbox mode: file not readable in sandbox workspace: ${requested} (make sure the file exists under /workspace; check the path with list_files)` } : buf;
+        } catch (err) {
+          console.warn(`[sandbox] present hook: download failed: ${err?.message ?? err}`);
+          return { error: `sandbox mode: file not readable in sandbox workspace: ${requested} (make sure the file exists under /workspace; check the path with list_files)` };
+        }
+      };
+    }
     this.mountRoutes(this.ctx.webServer);
     // 会话保留期清理：每天 03:00（AF @Scheduled cron "0 0 3 * * ?"）
     this.cleanup = new SessionCleanupService({
@@ -1124,6 +1171,7 @@ class OafServerService extends Service {
 
   async [Service.dispose]() {
     this.cleanup?.stop();
+    if (this.sandboxTimer) clearInterval(this.sandboxTimer);
     if (this.audit) {
       await this.audit.flush().catch(() => {});
       this.audit.close();
@@ -2121,6 +2169,8 @@ class OafServerService extends Service {
    */
   async endTurn(rt) {
     rt.turnOpen = false;
+    // T2 续期通道：turn 终态即刷绑定（renew + touch；renew 404 → 懒剔除释放配额）
+    await this.sandboxWorld?.manager.flushOnTurnEnd(rt.sessionId).catch(() => {});
     // 放锁前先圈定本轮的流：放锁后排队中的下一轮即可开跑并登记它的流，不能被这里迟到关掉
     const writers = [...rt.writers];
     await (rt.writeChain ?? Promise.resolve());
@@ -2359,7 +2409,7 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
+  async startTurn({ sessionId, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.externalPrefix = externalPrefix;
@@ -2400,6 +2450,20 @@ class OafServerService extends Service {
     if (writer) rt.writers.add(writer);
     rt.turnOpen = true;
     try {
+      // 沙箱档：未预检入口（confirm 恢复轮等）在此补绑定；换代标记 → 换代提示帧（本轮帧首位）
+      if (this.sandboxWorld && !preset) {
+        if (!sandboxPrechecked) {
+          try {
+            await this.sandboxAcquire(sessionId, userId);
+          } catch (err) {
+            if (err?.code === 'user_quota_exhausted') throw new Error(`user_quota_exhausted: quota ${err.quota} exhausted`);
+            console.warn(`[sandbox] acquire failed, fail-open (sid=${sessionId}): ${err?.message ?? err}`);
+          }
+        }
+        if (this.sandboxWorld.manager.popSandboxRebuilt(sessionId) && writer) {
+          writer.control(controlFrames.sandboxRebuilt(sessionId));
+        }
+      }
       await this.store.upsertSessionUser(sessionId, userId);
       await this.directReturnsOf(rt);
       await this.backfillArchive(rt);
@@ -2414,6 +2478,19 @@ class OafServerService extends Service {
       // 用户消息的 content 块（AF UploadWorkspaceInjector.buildContentBlocks）：
       // [提问文本] + [图片 ImageBlock 内联（F2）] + [工作区路径提示块（文档物化到 uploads/，F1）]
       const { injected, imageContent } = await this.materializeFiles(sessionId, userId, fileIds, rt.workspace);
+      // 沙箱档注入（物化后）：uploads/ 回注容器 + L4 技能物化（AF 幂等注入；失败不阻断对话）；
+      // 本轮 fileIds 注入完成 → 挂账转正（X8 pending 模型）
+      if (this.sandboxWorld && this.sandboxWorld.manager.bindingOf(sessionId) != null) {
+        await this.sandboxHydrate(sessionId, userId, this.sandboxWorld.manager.bindingOf(sessionId).sandboxId).catch((err) => {
+          console.warn(`[sandbox] hydrate failed (sid=${sessionId}): ${err?.message ?? err}`);
+        });
+        if (fileIds.length > 0) {
+          await this.pool.query(
+            `UPDATE file_asset SET status = 'injected' WHERE status = 'pending' AND id IN (${fileIds.map(() => '?').join(', ')})`,
+            fileIds,
+          ).catch(() => {});
+        }
+      }
       const content = [];
       if (!isJavaBlank(text)) content.push({ type: 'text', text });
       content.push(...imageContent);
@@ -2456,6 +2533,16 @@ class OafServerService extends Service {
     // AF 门面里与 dsh 原生重名的工具（web_fetch / web_search）在全局层不能重复登记：按 agent 作用域登记
     // （scoped 工具遮蔽同名全局工具），随 agent 释放
     rt.scopedToolDisposers = (this.ctx.oafTools?.afScopedTools ?? []).map((tool) => rt.agent.ctx.tools.register(tool));
+    // 沙箱执行世界（SANDBOX_ENABLED）：execute/fs 工具按 agent 作用域注册，遮蔽同名全局本地实现；
+    // sandboxId 在调用点按 session 实时解析（换代/改绑后自然跟随新绑定）
+    if (this.sandboxWorld) {
+      const sandboxTools = createSandboxTools({
+        client: this.sandboxWorld.client,
+        world: this.sandboxWorld.manager,
+        sessionOf: () => rt.sessionId,
+      });
+      rt.scopedToolDisposers.push(...sandboxTools.map((tool) => rt.agent.ctx.tools.register(tool)));
+    }
     return rt.agent;
   }
 
@@ -2467,6 +2554,78 @@ class OafServerService extends Service {
     const dir = path.join(root, String(sessionId).replace(/[^\w.:-]/g, '_'));
     await mkdir(dir, { recursive: true });
     return dir;
+  }
+
+  /** 沙箱世界装配（AF OpenSandboxClientOptions + SandboxLifecycleManager 的 env 绑定）。 */
+  initSandboxWorld() {
+    const rawBase = String(process.env.OPENSANDBOX_SERVER_URL ?? '').trim();
+    const baseUrl = rawBase === '' ? '' : (/^https?:\/\//.test(rawBase) ? rawBase : `http://${rawBase}`);
+    const apiKey = String(process.env.OPENSANDBOX_API_KEY ?? '');
+    const execdPort = Number(process.env.OPEN_SANDBOX_EXECD_PORT ?? 44772);
+    const client = { baseUrl, apiKey, execdPort, image: process.env.OPENSANDBOX_IMAGE ?? OPEN_SANDBOX_IMAGE_DEFAULT };
+    const manager = new SandboxLifecycleManager({
+      create: (p) => createSandbox({ baseUrl, apiKey, image: client.image, timeoutSec: p.timeoutSec, poolRef: p.poolRef, metadata: p.metadata }),
+      destroy: (p) => deleteSandbox({ baseUrl, apiKey, sandboxId: p.sandboxId }),
+      renew: (p) => renewExpiration({ baseUrl, apiKey, sandboxId: p.sandboxId, timeoutSec: p.timeoutSec }),
+      probe: (p) => pingAlive({ baseUrl, apiKey, sandboxId: p.sandboxId, execdPort }),
+      config: {
+        quota: Number(process.env.SANDBOX_USER_QUOTA ?? 5),
+        ttlMinutes: Number(process.env.SANDBOX_TIMEOUT_MINUTES ?? 30),
+        renewIntervalSeconds: Number(process.env.SANDBOX_RENEW_INTERVAL_SECONDS ?? 60),
+        confirmHoldMinutes: Number(process.env.SANDBOX_CONFIRM_HOLD_MINUTES ?? 20),
+        poolRef: process.env.SANDBOX_POOL_REF ?? '',
+      },
+    });
+    return { client, manager };
+  }
+
+  /** 沙箱绑定获取（预检 409 面；注入在 startTurn 的 materializeFiles 之后做——uploads 先物化才能回注）。 */
+  async sandboxAcquire(sessionId, userId) {
+    const world = this.sandboxWorld;
+    if (!world) return null;
+    return await world.manager.acquire({ sessionId, userKey: userId });
+  }
+
+  /** 绑定后注入：① 会话工作区 uploads/ 原样回注容器 ② L4 用户技能物化 /workspace/skills/{name}/SKILL.md。 */
+  async sandboxHydrate(sessionId, userId, sandboxId) {
+    const { baseUrl, apiKey, execdPort } = this.sandboxWorld.client;
+    try {
+      const ws = await this.workspaceFor(sessionId);
+      const upDir = path.join(ws, 'uploads');
+      if (existsSync(upDir)) {
+        for (const name of readdirSync(upDir)) {
+          const full = path.join(upDir, name);
+          if (!statSync(full, { throwIfNoEntry: false })?.isFile()) continue;
+          await uploadFile({ baseUrl, apiKey, sandboxId, path: `/workspace/uploads/${name}`, bytes: readFileSync(full), execdPort });
+        }
+      }
+    } catch (err) {
+      console.warn(`[sandbox] uploads inject failed (sid=${sessionId}): ${err?.message ?? err}`);
+    }
+    try {
+      if (!isJavaBlank(userId)) {
+        for (const skill of await this.userSkillStore.listSkills(userId)) {
+          await uploadFile({
+            baseUrl, apiKey, sandboxId, execdPort,
+            path: `/workspace/skills/${skill.name}/SKILL.md`,
+            bytes: Buffer.from(String(skill.content ?? ''), 'utf8'),
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(`[sandbox] skills materialize failed (sid=${sessionId}): ${err?.message ?? err}`);
+    }
+  }
+
+  /** T3 续期通道：running / hold 中绑定周期续 TTL；renew 404 → 懒剔除（L17）。 */
+  async sandboxRenewPass() {
+    const world = this.sandboxWorld;
+    if (!world) return;
+    const view = world.manager.bindingsView({ turnRunningOf: (sid) => this.runtimes.get(String(sid))?.turnOpen === true });
+    for (const row of view) {
+      if (!row.turn_running) continue;
+      await world.manager.flushOnTurnEnd(row.session_id).catch(() => {});
+    }
   }
 
   // ── HITL 桥（C6，H1-H6）：pre-execute ask → approval/request 挂起 → /confirm 恢复 ──
@@ -2535,6 +2694,8 @@ class OafServerService extends Service {
         this.watchConfirmDecision(rt);
         const decision = await new Promise((resolve) => {
           this.askPending.set(callId, { resolve: resolve, sessionId, toolName });
+          // T4 保留窗：ask 挂起即续期保留（confirmHoldMinutes 内该绑定不被 ⑤ LRU 调度）
+          this.sandboxWorld?.manager.suspendForConfirm(sessionId);
         });
         rt.asking = false;
         if (decision === 'denied') rt.turnState?.deniedCalls.add(callId);
@@ -2865,6 +3026,8 @@ class OafServerService extends Service {
 
     // 模型管理（AF ModelController）：/models CRUD + default/fallback/test
     register({ kind: 'prefix', path: '/models', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], handler: (req, res) => this.handleModels(req, res) });
+    // 沙箱环境变量接口（AF SandboxEnvController）：PUT /sandbox/env 合并更新容器 .env（下一条命令生效）
+    register({ kind: 'exact', path: '/sandbox/env', methods: ['PUT'], handler: (req, res) => this.handleSandboxEnv(req, res) });
 
     register({ kind: 'exact', path: '/files/upload', methods: ['POST'], handler: (req, res) => this.handleFileUpload(req, res) });
     register({ kind: 'prefix', path: '/files', methods: ['GET'], handler: (req, res) => this.handleFileDownload(req, res) });
@@ -2934,6 +3097,69 @@ class OafServerService extends Service {
   }
 
   /** /skills 路由分发（available / parse-refs / manage / toggle / users 端点组）。 */
+  /**
+   * PUT /sandbox/env（AF SandboxEnvController）：body {userId, sessionId, env} → 容器
+   * /opt/opensandbox/.env 合并更新（保留镜像脚本行；下一条 execd 命令重读生效）。
+   * 值校验：换行 → invalid_env_value；$ 展开 / 引号包裹 → unsupported_env_value（旧/新版
+   * execd 均无法无损表达）；无绑定 → 404 sandbox_not_found；发布失败（临时文件写 500）→
+   * 502 sandbox_unavailable（sidecar 未推进，重试重新检出变更）。
+   */
+  async handleSandboxEnv(req, res) {
+    try {
+      const body = await readJson(req);
+      const sessionId = String(body.sessionId ?? '');
+      const env = body.env != null && typeof body.env === 'object' ? body.env : null;
+      if (env == null || Object.keys(env).length === 0) {
+        return sendJson(res, 400, { error: 'invalid_env_value', message: 'env is required' });
+      }
+      for (const [key, value] of Object.entries(env)) {
+        const text = String(value ?? '');
+        if (/\r|\n/.test(text)) return sendJson(res, 400, { error: 'invalid_env_value' });
+        if (text.includes('$') || text.startsWith("'") || text.startsWith('"')) {
+          return sendJson(res, 400, { error: 'unsupported_env_value' });
+        }
+      }
+      const world = this.sandboxWorld;
+      const binding = world != null ? world.manager.bindingOf(sessionId) : null;
+      if (binding == null) return sendJson(res, 404, { error: 'sandbox_not_found' });
+      const { baseUrl, apiKey, execdPort } = world.client;
+      // 读现值 → 合并（键行覆盖/追加；其余行原样保留——镜像 PATH 行不丢）
+      let current = '';
+      try {
+        const buf = await downloadFile({ baseUrl, apiKey, sandboxId: binding.sandboxId, path: '/opt/opensandbox/.env', execdPort });
+        current = buf == null ? '' : buf.toString('utf8');
+      } catch { current = ''; }
+      const updatedKeys = [];
+      const lines = current.split('\n');
+      for (const [key, value] of Object.entries(env)) {
+        const line = `${key}=${String(value ?? '')}`;
+        const idx = lines.findIndex((l) => l.startsWith(`${key}=`));
+        if (idx >= 0) {
+          if (lines[idx] !== line) {
+            lines[idx] = line;
+            updatedKeys.push(key);
+          }
+        } else {
+          lines.push(line);
+          updatedKeys.push(key);
+        }
+      }
+      const merged = `${lines.join('\n')}\n`;
+      // 发布：临时文件上传（.env.tmp.<uuid>，mock mvFail 故障命中此形态 500）→ mv 原子替换
+      const tmpPath = `/opt/opensandbox/.env.tmp.${randomUUID()}`;
+      try {
+        await uploadFile({ baseUrl, apiKey, sandboxId: binding.sandboxId, path: tmpPath, bytes: Buffer.from(merged, 'utf8'), execdPort });
+      } catch (err) {
+        console.warn(`[sandbox] env publish failed (sid=${sessionId}): ${err?.message ?? err}`);
+        return sendJson(res, 502, { error: 'sandbox_unavailable' });
+      }
+      await execCommand({ baseUrl, apiKey, sandboxId: binding.sandboxId, command: `mv ${tmpPath} /opt/opensandbox/.env`, execdPort });
+      return sendJson(res, 200, { applied: 'next_exec', sandboxId: binding.sandboxId, updatedKeys });
+    } catch (err) {
+      return sendHttpError(res, err);
+    }
+  }
+
   async handleSkills(req, res) {
     const path = requestPath(req);
     const sub = path.replace(/^\/skills\/?/, '');
@@ -3017,14 +3243,22 @@ class OafServerService extends Service {
           if (isJavaBlank(content)) return json(400, { error: 'invalid_config', message: 'content is required' });
           const existed = await this.userSkillStore.findRow(header, name);
           await this.userSkillStore.writeSkill(header, name, content);
-          return json(200, { userId: header, name, action: existed != null && existed.deleted === 0 ? 'updated' : 'created', version: Number(existed?.version ?? 0) + 1 });
+          // 沙箱档提示契约（X10）：管理面写入是 KV 权威写，容器内物化由下一 turn 注入完成
+          return json(200, { userId: header, name, action: existed != null && existed.deleted === 0 ? 'updated' : 'created', version: Number(existed?.version ?? 0) + 1, message: '管理面写入栅栏：KV 权威写生效，容器内物化由下一 turn 注入完成' });
         }
         // DELETE /skills/users/{name} —— 删除（包内同名 → 墓碑回落；L4 独有 → 硬删）
         if (segments.length === 2 && method === 'DELETE') {
           const hasBaseline = this.readSkillContent(header, name).pkg != null;
           if (hasBaseline) await this.userSkillStore.softDelete(header, name);
           else await this.userSkillStore.hardDelete(header, name);
-          return json(200, { userId: header, name, deleted: true, hasPackageBaseline: hasBaseline });
+          // X11 契约：deletedFiles=主文件数（PUT 只写 SKILL.md；.deleted 标记不计入）；
+          // 墓碑带 clearHint（包内回落澄清）与「不会被回写落库」提示（同会话同代容器不删）
+          return json(200, {
+            userId: header, name, deleted: true, hasPackageBaseline: hasBaseline,
+            deletedFiles: 1,
+            tombstone: { name, clearHint: 'sync-from-package: L4 已删，包内同名技能将回落生效' },
+            message: '已删除并置墓碑；容器内既有副本不会被回写落库（同会话同代保持，跨代不再投影）',
+          });
         }
       }
       return sendNotFound(res, path);
@@ -3406,6 +3640,19 @@ class OafServerService extends Service {
     // 会话标题：首条用户消息后异步调标题模型（已有标题 / 正在生成时内部跳过，失败回退首条消息截断）
     void this.generateTitle(sessionId, text, userId).catch((err) => console.warn('[title] task failed:', err?.message ?? err));
 
+    // 沙箱绑定预检（§4.3）：配额满 → 409 user_quota_exhausted（SSE 协商前裸 JSON；Accept 头不改变 409 形态）
+    if (!presetTurn && this.sandboxWorld) {
+      try {
+        await this.sandboxAcquire(sessionId, userId);
+      } catch (err) {
+        if (err?.code === 'user_quota_exhausted') {
+          console.info(`[chat] sandbox quota exhausted (userId=${userId}): quota=${err.quota}`);
+          return sendJson(res, 409, { code: 'user_quota_exhausted', quota: err.quota, bindings: err.bindings });
+        }
+        console.warn(`[chat] sandbox acquire failed, fail-open (sid=${sessionId}): ${err?.message ?? err}`);
+      }
+    }
+
     const writer = SseWriter.open(res, this.heartbeatMs);
     const rt = this.runtimeOf(sessionId);
     req.on('close', () => {
@@ -3419,6 +3666,7 @@ class OafServerService extends Service {
     const externalPrefix = forwardedPrefix(req.headers);
     void this.startTurn({
       sessionId, userId, text, fileIds, writer, externalPrefix,
+      sandboxPrechecked: !presetTurn && this.sandboxWorld != null,
       tools: body.tools ?? null,
       skills: body.skills ?? null,
       preset: presetTurn,
@@ -3453,8 +3701,18 @@ class OafServerService extends Service {
           console.error('[oaf-server] 图片 admission 失败，回落文本注入:', err?.message ?? err);
         }
       }
-      copyFileSync(path.join(root, row.storage_key), path.join(destDir, row.file_name));
-      injected.push(`uploads/${row.file_name}`);
+      // 同名唯一化（X17 / AF UploadWorkspaceInjector）：撞名落 `stem_N.ext`，两份内容互不覆盖
+      const { existsSync } = await import('node:fs');
+      let destName = row.file_name;
+      if (existsSync(path.join(destDir, destName))) {
+        const ext = path.extname(destName);
+        const stem = destName.slice(0, destName.length - ext.length);
+        let n = 1;
+        while (existsSync(path.join(destDir, `${stem}_${n}${ext}`))) n += 1;
+        destName = `${stem}_${n}${ext}`;
+      }
+      copyFileSync(path.join(root, row.storage_key), path.join(destDir, destName));
+      injected.push(`uploads/${destName}`);
     }
     return { injected, imageContent };
   }
@@ -3924,6 +4182,25 @@ class OafServerService extends Service {
     try { fileName = decodeURIComponent(fileName); } catch { /* 原样 */ }
     const bad = validateUpload(fileName, mime, content.length);
     if (bad) return this.json(res, bad.status, { error: bad.error });
+    // 上传侧归属校验（issue #411 / X21b）：他人 session 不可借 upload 挂文件（404 不泄露存在性）
+    if (!isJavaBlank(sessionId) && !isJavaBlank(userId)) {
+      const owner = await this.ownerStore.findUserIdBySession(sessionId);
+      if (owner != null && owner !== userId) {
+        return this.json(res, 404, { error: 'session_not_found' });
+      }
+    }
+    // 身份口径：X-User-Id 头优先于表单 userId（X8 内容协商回归）
+    const effectiveUser = headerUserId(req) ?? userId;
+    // 沙箱挂账模型（X8）：上传先 status=pending（未注入），turn 注入后转正；per-user 限流
+    const sandboxPending = this.sandboxWorld != null;
+    if (sandboxPending) {
+      const maxPending = Number(process.env.FILE_UPLOAD_MAX_PENDING ?? 20);
+      const [pendingRows] = await this.pool.query(
+        'SELECT COUNT(*) AS cnt FROM file_asset WHERE user_key = ? AND status = \'pending\'', [effectiveUser]);
+      if (Number(pendingRows[0]?.cnt ?? 0) >= maxPending) {
+        return this.json(res, 429, { error: 'too_many_pending_files' });
+      }
+    }
     const id = randomUUID();
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const path = await import('node:path');
@@ -3933,8 +4210,8 @@ class OafServerService extends Service {
     writeFileSync(path.join(root, storageKey), content);
     await this.pool.query(
       `INSERT INTO file_asset (id, user_key, session_id, file_name, mime_type, size, storage_type, storage_key, origin, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'local', ?, 'upload', 'injected')`,
-      [id, userId, sessionId, fileName, mime, content.length, storageKey],
+       VALUES (?, ?, ?, ?, ?, ?, 'local', ?, 'upload', ?)`,
+      [id, effectiveUser, sessionId, fileName, mime, content.length, storageKey, sandboxPending ? 'pending' : 'injected'],
     );
     this.json(res, 200, { file_id: id, file_name: fileName, mime_type: mime, size: content.length });
   }
