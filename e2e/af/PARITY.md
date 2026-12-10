@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:09:42.270Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:21:08.023Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 160　❌ 24　🚫 3　⏭️ 6　⬜ 32**
+**合计 225 例：✅ 163　❌ 23　🚫 3　⏭️ 4　⬜ 32**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**160 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**163 / 218 通过**
 
 ## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
 
@@ -176,13 +176,13 @@
 | P6 | P6 存量零影响：协议关实例无 /tasks 端点（T8 口径） | ⬜ |  |
 | P7 | P7 A2A Job：同键两次提交（LB 随机路由）→ 同一 taskId、idempotent 收敛 | ⬜ |  |
 
-## api-reload（✅ 0 / ❌ 1 / 🚫 0 / ⏭️ 2 / ⬜ 0，共 3）
+## api-reload（✅ 3 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 3）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| RL1 | RL1 reload 状态与单 MCP server 原地重载 | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m |
-| RL2 | RL2 auto 识别仅 MCP 文件变化并保持 agent 引用 | ⏭️ |  |
-| RL3 | RL3 auto 整包重建更新卡片与系统提示，非法配置保持旧版本 | ⏭️ |  |
+| RL1 | RL1 reload 状态与单 MCP server 原地重载 | ✅ |  |
+| RL2 | RL2 auto 识别仅 MCP 文件变化并保持 agent 引用 | ✅ |  |
+| RL3 | RL3 auto 整包重建更新卡片与系统提示，非法配置保持旧版本 | ✅ |  |
 
 ## api-router（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 8，共 8）
 

@@ -1630,7 +1630,7 @@
       "title": "RL1 reload 状态与单 MCP server 原地重载",
       "path": "api-reload.spec.ts › OAF 动态 reload",
       "id": "RL1",
-      "status": "failed",
+      "status": "passed",
       "expected": "passed",
       "annotations": [
         {
@@ -1642,20 +1642,20 @@
           }
         }
       ],
-      "duration": 53,
-      "error": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m",
-      "_runAt": 1796784682812.2607,
+      "duration": 489,
+      "error": "",
+      "_runAt": 1796890866823.963,
       "_fullRun": true,
-      "_report": ".report/core.json",
-      "verdict": "fail",
-      "note": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m"
+      "_report": ".report/reload.json",
+      "verdict": "pass",
+      "note": ""
     },
     "api-reload::RL2 auto 识别仅 MCP 文件变化并保持 agent 引用": {
       "project": "api-reload",
       "title": "RL2 auto 识别仅 MCP 文件变化并保持 agent 引用",
       "path": "api-reload.spec.ts › OAF 动态 reload",
       "id": "RL2",
-      "status": "skipped",
+      "status": "passed",
       "expected": "passed",
       "annotations": [
         {
@@ -1667,12 +1667,12 @@
           }
         }
       ],
-      "duration": 0,
+      "duration": 120,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796890866823.963,
       "_fullRun": true,
-      "_report": ".report/core.json",
-      "verdict": "skip-runtime",
+      "_report": ".report/reload.json",
+      "verdict": "pass",
       "note": ""
     },
     "api-reload::RL3 auto 整包重建更新卡片与系统提示，非法配置保持旧版本": {
@@ -1680,7 +1680,7 @@
       "title": "RL3 auto 整包重建更新卡片与系统提示，非法配置保持旧版本",
       "path": "api-reload.spec.ts › OAF 动态 reload",
       "id": "RL3",
-      "status": "skipped",
+      "status": "passed",
       "expected": "passed",
       "annotations": [
         {
@@ -1692,12 +1692,12 @@
           }
         }
       ],
-      "duration": 0,
+      "duration": 320,
       "error": "",
-      "_runAt": 1796784682812.2607,
+      "_runAt": 1796890866823.963,
       "_fullRun": true,
-      "_report": ".report/core.json",
-      "verdict": "skip-runtime",
+      "_report": ".report/reload.json",
+      "verdict": "pass",
       "note": ""
     },
     "ui::U1 模块渲染冒烟（10 路由无报错）": {
@@ -3736,6 +3736,6 @@
       "note": "TimeoutError: locator.fill: Timeout 15000ms exceeded."
     }
   },
-  "generatedAt": "2026-12-10T08:09:42.270Z",
+  "generatedAt": "2026-12-10T08:21:08.023Z",
   "baseline": "a98771a3bed991c4343917f01ae7159f61118728"
 }

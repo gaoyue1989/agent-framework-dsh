@@ -56,6 +56,7 @@ af::dsh_jdbc() { # 把 MYSQL_URL 的库名换成 dsh 独占库（与 overlay 的
 af::projects() { # 分组 → projects 参数（与上游 scripts/run.sh 的 case 同源）
   case "$1" in
     core)             echo "--project=api-core --project=api-models --project=api-reload --project=ui" ;;
+    reload)           echo "--project=api-reload" ;;
     multi)            echo "--project=api-multi --project=ui-multi --project=api-multi-kill --project=api-sandbox-lifecycle-multi" ;;
     sandbox)          echo "--project=api-sandbox" ;;
     lifecycle)        echo "--project=api-sandbox-lifecycle" ;;

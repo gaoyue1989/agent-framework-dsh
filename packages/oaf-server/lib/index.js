@@ -28,7 +28,7 @@ import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, own
 import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
 import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedHeaders } from '@oaf/oaf-loader/mcp-headers';
-import { directMcpToolCall } from '@oaf/oaf-loader';
+import { directMcpToolCall, formatReloadResult, formatReloadStatus, parseReloadRequest } from '@oaf/oaf-loader';
 import { buildChatUrl } from '@oaf/oaf-llm/openai-wire';
 import { managedRouteFromConfig } from '@oaf/oaf-llm';
 import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
@@ -3193,6 +3193,8 @@ class OafServerService extends Service {
 
     // 模型管理（AF ModelController）：/models CRUD + default/fallback/test
     register({ kind: 'prefix', path: '/models', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT'], handler: (req, res) => this.handleModels(req, res) });
+    // 运维热重载（AF AdminReloadController）：GET 状态 / POST ?scope=auto|mcp|agent&server=...
+    register({ kind: 'exact', path: '/admin/reload', methods: ['GET', 'POST'], handler: (req, res) => this.handleAdminReload(req, res) });
     // 沙箱环境变量接口（AF SandboxEnvController）：PUT /sandbox/env 合并更新容器 .env（下一条命令生效）
     register({ kind: 'exact', path: '/sandbox/env', methods: ['PUT'], handler: (req, res) => this.handleSandboxEnv(req, res) });
 
@@ -3586,6 +3588,40 @@ class OafServerService extends Service {
       if (base != null) body.base_url = base;
     }
     sendJson(res, 200, body);
+  }
+
+  /** GET/POST /admin/reload（AF AdminReloadController 1:1）。 */
+  async handleAdminReload(req, res) {
+    const loader = this.ctx.oafLoader;
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return sendJson(res, 200, formatReloadStatus(loader?.registeredServerStatus?.() ?? []));
+    }
+    const parsed = parseReloadRequest(req.url);
+    if (!parsed.ok) {
+      return sendJson(res, parsed.status, parsed.body);
+    }
+    const { scope, server } = parsed;
+    try {
+      let result;
+      if (scope === 'mcp') {
+        result = server ? await loader.reloadMcpServer(server) : await loader.reloadMcpAll();
+      } else if (scope === 'agent') {
+        result = await loader.reloadAgent();
+      } else {
+        result = await loader.reloadDebounced();
+      }
+      if (result.agentRebuilt && this.ctx.oafTools) {
+        this.ctx.oafTools.memoryAgentName = this.loaderAgentName();
+      }
+      return sendJson(res, 200, formatReloadResult(result));
+    } catch (err) {
+      console.error(`[Reload] failed (scope=${scope}, server=${server ?? ''}):`, err?.message ?? err);
+      return sendJson(res, 500, {
+        scope,
+        error: err?.message || err?.name || String(err),
+        note: 'old configuration remains active',
+      });
+    }
   }
 
   /** GET /system-prompt（AF InfoController）：system_prompt = 包提示词 + MCP 概览段；base_prompt = 包提示词。 */

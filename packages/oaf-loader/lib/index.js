@@ -14,18 +14,38 @@ import yaml from 'js-yaml';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import * as McpClient from '@deepseek-ai/dsh-mcp-client';
 import { parseUserHeaderRule } from './mcp-headers.js';
+import {
+  scanConfigFingerprint,
+  fingerprintsEqual,
+  detectConfigChanges,
+  parseReloadRequest,
+  formatReloadStatus,
+  formatReloadResult,
+} from './reload.js';
 
 /** Cordis 插件名（Loader 诊断用）。 */
 export const name = 'oaf-loader';
 
 export { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
+export {
+  scanConfigFingerprint,
+  fingerprintsEqual,
+  detectConfigChanges,
+  parseReloadRequest,
+  formatReloadStatus,
+  formatReloadResult,
+};
 
 /** 解析 AGENTS.md：`---` frontmatter + body 提示词。无 frontmatter 时整体视为提示词。 */
 export function parseAgentsMarkdown(raw) {
   const text = String(raw ?? '');
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!m) return { frontmatter: {}, body: text.trim() };
-  return { frontmatter: yaml.load(m[1]) ?? {}, body: m[2].trim() };
+  const loaded = yaml.load(m[1]);
+  if (loaded != null && (typeof loaded !== 'object' || Array.isArray(loaded))) {
+    throw new Error('Invalid AGENTS.md frontmatter: expected YAML mapping');
+  }
+  return { frontmatter: loaded ?? {}, body: m[2].trim() };
 }
 
 /** 解析 SKILL.md frontmatter（宽松：取 name/displayName/description/version；displayName 为 AF 的中文显示名键，缺省空串）。 */
@@ -289,6 +309,69 @@ export function scanSkills(dir) {
   return out;
 }
 
+/**
+ * 解析并校验整个 OAF 包快照（AGENTS.md + mcp-configs + permissions + skills），不产生任何副作用。
+ * 任一语法/缺失错误在此抛出，供热重载前预检（失败时旧配置原样保留）。
+ */
+export function loadPackageSnapshot(configDir, { mcpRequired = false } = {}) {
+  const agentsPath = join(configDir, 'AGENTS.md');
+  if (!existsSync(agentsPath)) {
+    throw new Error(`AGENTS.md not found at ${agentsPath}`);
+  }
+  const { frontmatter, body } = parseAgentsMarkdown(readFileSync(agentsPath, 'utf8'));
+
+  const mcpEntries = [];
+  const mcpMeta = new Map();
+  const oafMcpConfigs = [];
+  const declared = Array.isArray(frontmatter?.mcpServers) ? frontmatter.mcpServers : [];
+
+  const loadEntry = (serverDir, fallbackName) => {
+    const configPath = join(serverDir, 'config.yaml');
+    if (!existsSync(configPath)) return;
+    const oafConfig = yaml.load(readFileSync(configPath, 'utf8')) ?? {};
+    if (typeof oafConfig !== 'object' || Array.isArray(oafConfig)) {
+      throw new Error(`Invalid MCP config.yaml at ${configPath}: expected YAML mapping`);
+    }
+    oafMcpConfigs.push(oafConfig);
+    const required = Boolean(oafConfig?.startup?.required === true || mcpRequired);
+    const clientConfig = toMcpClientConfig(fallbackName, oafConfig, { failOnStartupError: required });
+    const meta = summarizeMcpServer(oafConfig, { activeMcp: loadActiveMcp(serverDir) });
+    mcpMeta.set(clientConfig.serverName, meta);
+    mcpEntries.push({ serverName: clientConfig.serverName, serverDir, oafConfig, clientConfig, meta, required });
+  };
+
+  if (declared.length > 0) {
+    for (const ms of declared) {
+      const serverName = String(ms?.server ?? '').trim();
+      if (!serverName) continue;
+      const preferred = ms?.configDir ? join(configDir, String(ms.configDir)) : join(configDir, 'mcp-configs', serverName);
+      const serverDir = existsSync(join(preferred, 'config.yaml'))
+        ? preferred
+        : join(configDir, serverName);
+      loadEntry(serverDir, serverName);
+    }
+  } else {
+    const mcpDir = join(configDir, 'mcp-configs');
+    if (existsSync(mcpDir)) {
+      for (const entry of readdirSync(mcpDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        loadEntry(join(mcpDir, entry.name), entry.name);
+      }
+    }
+  }
+
+  return {
+    frontmatter,
+    body,
+    agentName: frontmatter.name ?? '',
+    slug: frontmatter.slug ?? '',
+    mcpEntries,
+    mcpMeta,
+    permission: parsePermissionTools(frontmatter, oafMcpConfigs),
+    skills: scanSkills(configDir),
+  };
+}
+
 class OafLoaderService extends Service {
   static inject = ['systemPrompt', 'tools'];
   static Config = z.object({
@@ -312,59 +395,392 @@ class OafLoaderService extends Service {
     /** 已成功挂载的 dsh-mcp-client server 名。 */
     this.mcpServers = [];
     this.skills = [];
+    /** 运行时热重载状态：当前 systemPrompt disposer、裸名别名 disposers、MCP client fibers、指纹快照。 */
+    this._promptDisposer = null;
+    this._aliasDisposers = [];
+    this._mcpFibers = new Map();
+    this._fingerprint = null;
+    this._reloading = false;
+    this._reloadQueue = Promise.resolve();
+    this._pollTimer = null;
   }
 
   async [Service.init]() {
     const dir = this.config.configDir;
+    this.ctx.effect(() => () => {
+      this._disposePrompt();
+      this._disposeAliases();
+      if (this._pollTimer) {
+        clearInterval(this._pollTimer);
+        this._pollTimer = null;
+      }
+    });
     if (!existsSync(dir)) {
       this.ctx.logger?.warn?.(`oaf-loader: AGENT_CONFIG_DIR 不存在: ${dir}（跳过加载）`);
       return;
     }
-    // 1. AGENTS.md → 系统提示词段 + frontmatter 元数据
     const agentsPath = join(dir, 'AGENTS.md');
     if (existsSync(agentsPath)) {
-      const { frontmatter, body } = parseAgentsMarkdown(readFileSync(agentsPath, 'utf8'));
-      this.frontmatter = frontmatter;
-      this.promptText = body;
-      this.agentName = frontmatter.name ?? '';
-      this.slug = frontmatter.slug ?? '';
-      if (body) {
-        const disposer = this.ctx.systemPrompt.section({
-          name: 'oaf-agent-prompt',
-          order: 0, // 与 DEPLOYMENT_PERSONA_PREFIX 同级：包人设先于工具/行为说明段
-          text: body,
-        });
-        this.ctx.effect(() => disposer);
-      }
-    }
-    // 2. mcp-configs/{server}/config.yaml → MCP 桥 + 展示元数据
-    const mcpDir = join(dir, 'mcp-configs');
-    const oafMcpConfigs = [];
-    if (existsSync(mcpDir)) {
-      for (const entry of readdirSync(mcpDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const configPath = join(mcpDir, entry.name, 'config.yaml');
-        if (!existsSync(configPath)) continue;
-        const oafConfig = yaml.load(readFileSync(configPath, 'utf8')) ?? {};
-        oafMcpConfigs.push(oafConfig);
-        const clientConfig = toMcpClientConfig(entry.name, oafConfig, {
-          failOnStartupError: this.config.mcpRequired,
-        });
-        this.mcpMeta.set(clientConfig.serverName, summarizeMcpServer(oafConfig, { activeMcp: loadActiveMcp(join(mcpDir, entry.name)) }));
-        // AF fail-soft：server 不可达仅告警跳过
+      const snapshot = loadPackageSnapshot(dir, { mcpRequired: this.config.mcpRequired });
+      this.frontmatter = snapshot.frontmatter;
+      this.promptText = snapshot.body;
+      this.agentName = snapshot.agentName;
+      this.slug = snapshot.slug;
+      this._installPrompt(snapshot.body);
+      this.mcpMeta = snapshot.mcpMeta;
+      for (const entry of snapshot.mcpEntries) {
         try {
-          await this.ctx.plugin(McpClient, clientConfig);
-          this.mcpServers.push(clientConfig.serverName);
+          await this._mountMcpEntry(entry, { failOnStartupError: entry.required });
         } catch (err) {
-          this.ctx.logger?.warn?.(`oaf-loader: MCP server "${clientConfig.serverName}" 连接失败（fail-soft 跳过）: ${err?.message ?? err}`);
+          this.ctx.logger?.warn?.(`oaf-loader: MCP server "${entry.serverName}" 连接失败（fail-soft 跳过）: ${err?.message ?? err}`);
         }
       }
+      this.mcpServers = [...this._mcpFibers.keys()];
+      this.permission = snapshot.permission;
+      this.skills = snapshot.skills;
+    } else {
+      // 无 AGENTS.md 时仅扫描 mcp-configs 与 skills（兼容最小夹具）
+      const mcpDir = join(dir, 'mcp-configs');
+      const oafMcpConfigs = [];
+      if (existsSync(mcpDir)) {
+        for (const entry of readdirSync(mcpDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const configPath = join(mcpDir, entry.name, 'config.yaml');
+          if (!existsSync(configPath)) continue;
+          const oafConfig = yaml.load(readFileSync(configPath, 'utf8')) ?? {};
+          oafMcpConfigs.push(oafConfig);
+          const clientConfig = toMcpClientConfig(entry.name, oafConfig, {
+            failOnStartupError: this.config.mcpRequired,
+          });
+          this.mcpMeta.set(clientConfig.serverName, summarizeMcpServer(oafConfig, { activeMcp: loadActiveMcp(join(mcpDir, entry.name)) }));
+          try {
+            await this._mountMcpEntry({ serverName: clientConfig.serverName, clientConfig, required: this.config.mcpRequired });
+          } catch (err) {
+            this.ctx.logger?.warn?.(`oaf-loader: MCP server "${clientConfig.serverName}" 连接失败（fail-soft 跳过）: ${err?.message ?? err}`);
+          }
+        }
+      }
+      this.mcpServers = [...this._mcpFibers.keys()];
+      this.permission = parsePermissionTools(this.frontmatter, oafMcpConfigs);
+      this.skills = scanSkills(dir);
     }
-    this.permission = parsePermissionTools(this.frontmatter, oafMcpConfigs);
-    // 3. skills 目录事实
-    this.skills = scanSkills(dir);
-    // 4. 裸名别名由 oaf-server init 兜底触发（MCP client 工具注册是异步 fiber，
-    //    loader init 时 schemas() 可能尚未包含 client 工具）
+    this._fingerprint = scanConfigFingerprint(dir);
+    // 可选定时扫描（AF oaf-dynamic-reload-plan §3.2：默认关闭，AGENT_RELOAD_POLL_SECONDS > 0 开启）
+    const pollSec = Number(process.env.AGENT_RELOAD_POLL_SECONDS ?? 0);
+    if (Number.isFinite(pollSec) && pollSec > 0) {
+      this._pollTimer = setInterval(() => {
+        this.checkAutoRefresh().catch((err) => {
+          this.ctx.logger?.warn?.(`oaf-loader: auto-refresh 失败: ${err?.message ?? err}`);
+        });
+      }, pollSec * 1000);
+      this._pollTimer.unref?.();
+    }
+  }
+
+  /** 单测入口（无完整 Cordis 生命周期时显式触发初始化）。 */
+  async initForTest() {
+    await this[Service.init]();
+  }
+
+  _disposePrompt() {
+    if (this._promptDisposer) {
+      try { this._promptDisposer(); } catch { /* ignore */ }
+      this._promptDisposer = null;
+    }
+  }
+
+  _installPrompt(body) {
+    this._disposePrompt();
+    if (body) {
+      this._promptDisposer = this.ctx.systemPrompt.section({
+        name: 'oaf-agent-prompt',
+        order: 0, // 与 DEPLOYMENT_PERSONA_PREFIX 同级：包人设先于工具/行为说明段
+        text: body,
+      });
+    }
+  }
+
+  _disposeAliases() {
+    for (const d of this._aliasDisposers) {
+      try { d(); } catch { /* ignore */ }
+    }
+    this._aliasDisposers = [];
+    this.rawAliases = [];
+  }
+
+  async _mountMcpEntry(entry, { failOnStartupError } = {}) {
+    const cfg = { ...entry.clientConfig, failOnStartupError: failOnStartupError ?? entry.required ?? false };
+    const fiber = this.ctx.plugin(McpClient, cfg);
+    try {
+      await fiber;
+    } catch (err) {
+      try { await fiber.dispose?.(); } catch { /* ignore */ }
+      throw err;
+    }
+    this._mcpFibers.set(entry.serverName, { fiber, clientConfig: entry.clientConfig, required: Boolean(entry.required) });
+    return fiber;
+  }
+
+  async _disposeMcpServer(serverName) {
+    const rec = this._mcpFibers.get(serverName);
+    if (!rec) return false;
+    this._mcpFibers.delete(serverName);
+    try {
+      await rec.fiber.dispose?.();
+    } catch (err) {
+      this.ctx.logger?.warn?.(`oaf-loader: 释放 MCP server "${serverName}" 失败: ${err?.message ?? err}`);
+    }
+    return true;
+  }
+
+  _toolCountFor(serverName) {
+    try {
+      const prefix = `mcp__${serverName}__`;
+      return (this.ctx.tools.schemas() ?? []).filter((s) => String(s?.name ?? '').startsWith(prefix)).length;
+    } catch {
+      return 0;
+    }
+  }
+
+  _withReloadLock(fn) {
+    const next = this._reloadQueue.then(fn, fn);
+    this._reloadQueue = next.then(() => {}, () => {});
+    return next;
+  }
+
+  /**
+   * 单 server 原地换连（先释放同名 fiber 再挂载新配置；失败时回滚旧配置）。
+   */
+  async _reloadSingleMcp(entry) {
+    const oldRec = this._mcpFibers.get(entry.serverName) ?? null;
+    if (oldRec) await this._disposeMcpServer(entry.serverName);
+    try {
+      await this._mountMcpEntry(entry, { failOnStartupError: true });
+      return true;
+    } catch (err) {
+      this.ctx.logger?.warn?.(`oaf-loader: MCP server "${entry.serverName}" 重载失败，尝试恢复旧连接: ${err?.message ?? err}`);
+      if (oldRec) {
+        try {
+          await this._mountMcpEntry({ serverName: entry.serverName, clientConfig: oldRec.clientConfig, required: oldRec.required }, { failOnStartupError: false });
+        } catch { /* ignore */ }
+      }
+      if (entry.required) throw err;
+      return false;
+    }
+  }
+
+  /** 只读状态：当前已注册的 MCP server（供 GET /admin/reload）。 */
+  registeredServerStatus() {
+    const names = new Set([...this._mcpFibers.keys(), ...this.mcpServers]);
+    const out = [];
+    for (const server of names) {
+      const connected = this._mcpFibers.has(server);
+      out.push({
+        server,
+        connected,
+        tool_count: connected ? this._toolCountFor(server) : 0,
+      });
+    }
+    return out;
+  }
+
+  /** 并发防抖入口（供 POST /admin/reload?scope=auto 与定时/自动刷新共用）。 */
+  async reloadDebounced() {
+    if (this._reloading) {
+      return { scope: 'noop', fingerprintChanged: false, agentRebuilt: false, mcpServers: [], error: 'reload in progress' };
+    }
+    this._reloading = true;
+    try {
+      return await this._withReloadLock(() => this._reloadAutoLocked());
+    } finally {
+      this._reloading = false;
+    }
+  }
+
+  /** AGENTS.md / 配置自动变更检测并按需刷新。 */
+  async checkAutoRefresh() {
+    const curFp = scanConfigFingerprint(this.config.configDir);
+    const diff = detectConfigChanges(this._fingerprint, curFp);
+    if (!diff.changed) {
+      return { scope: 'noop', fingerprintChanged: false, agentRebuilt: false, mcpServers: [], error: 'fingerprint unchanged' };
+    }
+    return this.reloadDebounced();
+  }
+
+  async _reloadAutoLocked() {
+    const dir = this.config.configDir;
+    const curFp = scanConfigFingerprint(dir);
+    const diff = detectConfigChanges(this._fingerprint, curFp);
+    if (!diff.changed) {
+      return { scope: 'noop', fingerprintChanged: false, agentRebuilt: false, mcpServers: [], error: 'fingerprint unchanged' };
+    }
+    const result = diff.agentsMdChanged
+      ? await this._reloadAgentLocked()
+      : await this._reloadMcpAllLocked();
+    this._fingerprint = scanConfigFingerprint(dir);
+    return result;
+  }
+
+  /** A 路径：全部 MCP server 原地 reload。 */
+  reloadMcpAll() {
+    return this._withReloadLock(() => this._reloadMcpAllLocked());
+  }
+
+  async _reloadMcpAllLocked() {
+    const dir = this.config.configDir;
+    let snapshot;
+    try {
+      snapshot = loadPackageSnapshot(dir, { mcpRequired: this.config.mcpRequired });
+    } catch (err) {
+      return {
+        scope: 'mcp',
+        fingerprintChanged: false,
+        agentRebuilt: false,
+        mcpServers: [],
+        error: `frontmatter re-parse failed: ${err?.message ?? err}`,
+      };
+    }
+
+    const detail = [];
+    const declaredNames = new Set(snapshot.mcpEntries.map((e) => e.serverName));
+    for (const existing of [...this._mcpFibers.keys()]) {
+      if (!declaredNames.has(existing)) {
+        const removed = await this._disposeMcpServer(existing);
+        this.mcpMeta.delete(existing);
+        detail.push({ server: existing, action: 'removed', ok: removed });
+      }
+    }
+    for (const entry of snapshot.mcpEntries) {
+      const ok = await this._reloadSingleMcp(entry);
+      if (ok) this.mcpMeta.set(entry.serverName, entry.meta);
+      detail.push({
+        server: entry.serverName,
+        action: ok ? 'reloaded' : 'skipped',
+        ok,
+        tool_count: ok ? this._toolCountFor(entry.serverName) : 0,
+      });
+    }
+    this.mcpServers = [...this._mcpFibers.keys()];
+    this.permission = snapshot.permission;
+    this.registerRawAliases();
+    this._fingerprint = scanConfigFingerprint(dir);
+    return { scope: 'mcp', fingerprintChanged: true, agentRebuilt: false, mcpServers: detail, error: null };
+  }
+
+  /** A 路径单 server 版（POST /admin/reload?scope=mcp&server=<name>）。 */
+  reloadMcpServer(serverName) {
+    return this._withReloadLock(() => this._reloadMcpServerLocked(serverName));
+  }
+
+  async _reloadMcpServerLocked(serverName) {
+    const dir = this.config.configDir;
+    let snapshot;
+    try {
+      snapshot = loadPackageSnapshot(dir, { mcpRequired: this.config.mcpRequired });
+    } catch (err) {
+      return {
+        scope: 'mcp',
+        fingerprintChanged: false,
+        agentRebuilt: false,
+        mcpServers: [],
+        error: `frontmatter re-parse failed: ${err?.message ?? err}`,
+      };
+    }
+    const entry = snapshot.mcpEntries.find((e) => e.serverName === serverName);
+    if (!entry) {
+      return {
+        scope: 'mcp',
+        fingerprintChanged: true,
+        agentRebuilt: false,
+        mcpServers: [{ server: serverName, action: 'not-declared', ok: false }],
+        error: `server '${serverName}' not declared in frontmatter mcpServers`,
+      };
+    }
+    const ok = await this._reloadSingleMcp(entry);
+    if (ok) {
+      this.mcpMeta.set(entry.serverName, entry.meta);
+      this.mcpServers = [...this._mcpFibers.keys()];
+      this.permission = snapshot.permission;
+      this.registerRawAliases();
+      this._fingerprint = scanConfigFingerprint(dir);
+    }
+    return {
+      scope: 'mcp',
+      fingerprintChanged: true,
+      agentRebuilt: false,
+      mcpServers: [{
+        server: serverName,
+        action: ok ? 'reloaded' : 'skipped',
+        ok,
+        tool_count: ok ? this._toolCountFor(serverName) : 0,
+      }],
+      error: null,
+    };
+  }
+
+  /** B 路径：整包重建（先预检解析，任一失败抛错且保持旧配置原样运行）。 */
+  reloadAgent() {
+    return this._withReloadLock(() => this._reloadAgentLocked());
+  }
+
+  async _reloadAgentLocked() {
+    const dir = this.config.configDir;
+    // 1. 预检解析（非法 YAML / 缺失 AGENTS.md 在此直接抛出，绝不污染旧状态）
+    const snapshot = loadPackageSnapshot(dir, { mcpRequired: this.config.mcpRequired });
+
+    // 2. 捕获旧 MCP 连接配置（若 required server 失败用于回滚）
+    const oldConfigs = [...this._mcpFibers.entries()].map(([serverName, rec]) => ({
+      serverName,
+      clientConfig: rec.clientConfig,
+      required: rec.required,
+    }));
+
+    // 3. 释放旧 MCP fibers 并按新配置全量重注册
+    for (const serverName of [...this._mcpFibers.keys()]) {
+      await this._disposeMcpServer(serverName);
+    }
+    const detail = [];
+    try {
+      for (const entry of snapshot.mcpEntries) {
+        try {
+          await this._mountMcpEntry(entry, { failOnStartupError: entry.required });
+          detail.push({
+            server: entry.serverName,
+            action: 'registered',
+            ok: true,
+            tool_count: this._toolCountFor(entry.serverName),
+          });
+        } catch (err) {
+          if (entry.required) throw err;
+          this.ctx.logger?.warn?.(`oaf-loader: MCP server "${entry.serverName}" 重建失败（fail-soft 跳过）: ${err?.message ?? err}`);
+          detail.push({ server: entry.serverName, action: 'skipped', ok: false, tool_count: 0 });
+        }
+      }
+    } catch (err) {
+      // 回滚：清理已挂新连接，恢复旧连接
+      for (const serverName of [...this._mcpFibers.keys()]) {
+        await this._disposeMcpServer(serverName);
+      }
+      for (const old of oldConfigs) {
+        try { await this._mountMcpEntry(old, { failOnStartupError: false }); } catch { /* ignore */ }
+      }
+      throw new Error(`agent rebuild failed: ${err?.message ?? err}`);
+    }
+
+    // 4. 原子切换内存视图与 systemPrompt 段
+    this.frontmatter = snapshot.frontmatter;
+    this.promptText = snapshot.body;
+    this.agentName = snapshot.agentName;
+    this.slug = snapshot.slug;
+    this.permission = snapshot.permission;
+    this.skills = snapshot.skills;
+    this.mcpMeta = snapshot.mcpMeta;
+    this.mcpServers = [...this._mcpFibers.keys()];
+    this._installPrompt(snapshot.body);
+    this.registerRawAliases();
+    this._fingerprint = scanConfigFingerprint(dir);
+
+    return { scope: 'agent', fingerprintChanged: true, agentRebuilt: true, mcpServers: detail, error: null };
   }
 
   /**
@@ -405,6 +821,7 @@ class OafLoaderService extends Service {
 
   /** 裸名别名注册（MCP 工具 → AF 裸名透传）。返回 {registered, failed} 供调用方诊断。 */
   registerRawAliases() {
+    this._disposeAliases();
     const failed = [];
     let names = [];
     try { names = (this.ctx.tools.schemas() ?? []).map((s) => s.name); } catch (e) { return { registered: 0, failed: [`schemas(): ${e?.message ?? e}`] }; }
@@ -464,7 +881,7 @@ class OafLoaderService extends Service {
         failed.push(`${raw}: ${err?.message ?? err}`);
       }
     }
-    if (disposers.length) this.ctx.effect(() => () => disposers.forEach((d) => d()));
+    this._aliasDisposers = disposers;
     this.aliasStats = { registered: disposers.length, failed };
     return this.aliasStats;
   }
