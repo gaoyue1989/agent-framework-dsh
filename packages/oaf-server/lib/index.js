@@ -68,6 +68,11 @@ import { DbSandboxLifecycleManager, parseJvmProp } from './sandbox-lifecycle.js'
 import { resultStateOf } from './history-nodes.js';
 import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
+import {
+  createAguiCodec, createAguiTailRenderer, customFrame, extractLatestUserText,
+  isAguiEnabled, resolveForwardedList, resolveForwardedString, runErrorFrame,
+  runFinishedFrame, runStartedFrame, translateResumes,
+} from './agui.js';
 
 export const name = 'oaf-server';
 /** 服务依赖：webserver（路由）+ agents（协议驱动）+ sessionPersistence（resume/history）+ oafLoader（包元数据）+ oafTools（内置工具）。 */
@@ -2160,9 +2165,16 @@ class OafServerService extends Service {
     if (frames.length === 0) return Promise.resolve();
     const run = (rt.writeChain ?? Promise.resolve()).then(async () => {
       for (const payload of frames) {
-        const seq = await this.eventStore.append(rt.sessionId, rt.turnId, payload.type, JSON.stringify(payload));
+        const rawPayload = JSON.stringify(payload);
+        const aguiEvents = rt.aguiCodec ? rt.aguiCodec.encode(payload) : null;
+        const pa = aguiEvents && aguiEvents.length > 0 ? JSON.stringify(aguiEvents) : null;
+        const seq = await this.eventStore.append(rt.sessionId, rt.turnId, payload.type, rawPayload, pa);
         if (seq >= 1) {
-          for (const w of rt.writers) w.event(seq, payload);
+          const enveloped = { seq, type: payload.type, payload: rawPayload, replyId: rt.turnId, aguiPayload: pa };
+          for (const w of rt.writers) {
+            if (w.aguiRenderer) w.eventGroup(seq, w.aguiRenderer.render(enveloped, rt.sessionId));
+            else w.event(seq, payload);
+          }
         }
       }
     });
@@ -2454,7 +2466,10 @@ class OafServerService extends Service {
     while (!token && Date.now() < deadline) {
       const now = Date.now();
       if (waitingFrames && now >= nextWaitingAt) {
-        if (writer) writer.control(controlFrames.waiting(sessionId));
+        if (writer) {
+          if (writer.aguiRenderer) writer.comment('hb');
+          else writer.control(controlFrames.waiting(sessionId));
+        }
         nextWaitingAt = now + (this.config.waitingFrameIntervalSeconds ?? 15) * 1000;
       }
       // 排队态的停止登记：命中停止行即收流，turn 不起跑、零副作用
@@ -2462,7 +2477,13 @@ class OafServerService extends Service {
         await this.stops.consume(sessionId, replyId);
         await this.intent.clear(sessionId, replyId);
         if (writer) {
-          writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
+          if (writer.aguiRenderer) {
+            writer.control(runStartedFrame(sessionId, replyId));
+            writer.control(customFrame(sessionId, replyId, 'platform.control', { kind: 'cancelled', reason: 'user_stopped' }));
+            writer.control(runFinishedFrame(sessionId, replyId));
+          } else {
+            writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
+          }
           writer.end();
         }
         return null;
@@ -2475,7 +2496,7 @@ class OafServerService extends Service {
       if (registerIntent) await this.intent.fail(sessionId, replyId, err, TURN_INTENT_FAILED_TTL_MS);
       console.warn(`[oaf-server] turn_in_progress: sessionId=${sessionId}, waiting timeout`);
       if (writer) {
-        writer.control(controlFrames.error(err, sessionId));
+        writer.control(writer.aguiRenderer ? runErrorFrame(sessionId, replyId, err) : controlFrames.error(err, sessionId));
         writer.end();
       }
       return null;
@@ -2486,7 +2507,13 @@ class OafServerService extends Service {
       await this.lease.release(sessionId, token);
       await this.intent.clear(sessionId, replyId);
       if (writer) {
-        writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
+        if (writer.aguiRenderer) {
+          writer.control(runStartedFrame(sessionId, replyId));
+          writer.control(customFrame(sessionId, replyId, 'platform.control', { kind: 'cancelled', reason: 'user_stopped' }));
+          writer.control(runFinishedFrame(sessionId, replyId));
+        } else {
+          writer.control(controlFrames.cancelled(sessionId, 'user_stopped'));
+        }
         writer.end();
       }
       return null;
@@ -2503,7 +2530,7 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {} }) {
+  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {}, runId = null, aguiCodec = null }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.sandboxSessionId = sandboxSessionId ?? sessionId;
@@ -2517,7 +2544,7 @@ class OafServerService extends Service {
     // MCP Apps 卡片上下文（AF UiContextInjectionHook：每次 agent 调用注入最新值）
     rt.uiContextText = await this.prefetchUiContext(sessionId);
     // 本轮 turn id 在排队前就确定（事件统一使用同一个信封 id）
-    const replyId = randomUUID();
+    const replyId = runId || randomUUID();
     const token = await this.acquireTurnLease(rt, replyId, writer);
     if (!token) return { ok: false, rt, error: 'queue_timeout_or_cancelled' };
 
@@ -2525,17 +2552,20 @@ class OafServerService extends Service {
     if ((await this.pendingConfirmOf(sessionId).catch(() => null)) != null) {
       await this.lease.release(sessionId, token);
       await this.intent.clear(sessionId, replyId);
-      const err = `turn_pending_confirm: session '${sessionId}' is in ASKING state (waiting for tool approval); `
-        + 'approve or deny the pending tool call before sending new messages';
+      const err = writer?.aguiRenderer
+        ? `turn_pending_confirm: session '${sessionId}' is in ASKING state; send resume[] to resolve the pending interrupts`
+        : `turn_pending_confirm: session '${sessionId}' is in ASKING state (waiting for tool approval); `
+          + 'approve or deny the pending tool call before sending new messages';
       console.warn(`[oaf-server] reject new turn: session pending confirmation (sid=${sessionId})`);
       if (writer) {
-        writer.control(controlFrames.error(err, sessionId));
+        writer.control(writer.aguiRenderer ? runErrorFrame(sessionId, replyId, err) : controlFrames.error(err, sessionId));
         writer.end();
       }
       return { ok: false, rt, error: err };
     }
 
     rt.turnId = replyId;
+    rt.aguiCodec = aguiCodec ?? null;
     rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.terminalEmitted = false;
@@ -2605,7 +2635,7 @@ class OafServerService extends Service {
       rt.turnOpen = false;
       if (writer) {
         rt.writers.delete(writer);
-        writer.control(controlFrames.error(errText, sessionId));
+        writer.control(writer.aguiRenderer ? runErrorFrame(sessionId, replyId, errText) : controlFrames.error(errText, sessionId));
         writer.end();
       }
       await this.lease.release(sessionId, token);
@@ -2836,9 +2866,9 @@ class OafServerService extends Service {
    * 新 turn 信封 → AGENT_START + USER_CONFIRM_RESULT（恢复段首个业务事件）→ 放行挂起的工具调用。
    * @returns token（null = 抢锁超时，writer 已收流）
    */
-  async resumeTurn(rt, decision, writer) {
+  async resumeTurn(rt, decision, writer, { runId = null, aguiCodec = null } = {}) {
     const sessionId = rt.sessionId;
-    const turnId = randomUUID();
+    const turnId = runId || randomUUID();
     // 与 /threads/chat 同构：本轮 turn id 在抢锁前登记意图——跨副本 stop 在首个事件落库前也能解析 replyId
     const token = await this.acquireTurnLease(rt, turnId, writer, {
       timeoutMs: CONFIRM_ACQUIRE_WAIT_MS,
@@ -2848,6 +2878,7 @@ class OafServerService extends Service {
     if (!token) return null;
     const prev = rt.turnState;
     rt.turnId = turnId;
+    rt.aguiCodec = aguiCodec ?? null;
     rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.turnOpen = true;
@@ -3203,6 +3234,12 @@ class OafServerService extends Service {
 
     // MCP Apps：卡片工具代理（H8 ask 拦截 / M4 app_only 经代理可调）+ 资源占位
     register({ kind: 'prefix', path: '/mcp', methods: ['GET', 'POST'], handler: (req, res) => this.handleMcpProxy(req, res) });
+
+    // AG-UI 协议面（AF AguiRunController，受 AGENT_AGUI_ENABLED=true 门控；默认关闭返回 404，SKL-L2）
+    if (isAguiEnabled()) {
+      register({ kind: 'exact', path: '/agui/runs', methods: ['POST'], handler: (req, res) => this.handleAguiRuns(req, res) });
+      register({ kind: 'prefix', path: '/agui/threads', methods: ['GET'], handler: (req, res) => this.handleAguiThreads(req, res) });
+    }
 
     // 未匹配路径：AF NoResourceFoundException 的 404 信封
     this.ctx.effect(() => web.registerFallback((req, res) => {
@@ -3954,6 +3991,182 @@ class OafServerService extends Service {
       heartbeatMs: this.heartbeatMs,
     });
     this.trace('subscribe', sessionId, `closed reason=${reason} afterSeq=${afterSeq}`);
+  }
+
+  /** POST /agui/runs —— AG-UI 协议运行与 HITL resume 入口（AF AguiRunController.runs）。 */
+  async handleAguiRuns(req, res) {
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (err) {
+      return sendHttpError(res, err);
+    }
+    const isNewSession = isJavaBlank(body.threadId);
+    const threadId = pathSessionId(isNewSession ? randomUUID() : String(body.threadId));
+    const runId = pathSessionId(isJavaBlank(body.runId) ? randomUUID() : String(body.runId));
+    const userId = normalizeRequester(headerUserId(req));
+
+    const sendAguiError = (message) => {
+      const w = SseWriter.open(res, 0);
+      w.control(runErrorFrame(threadId, runId, message));
+      w.end();
+    };
+
+    if (!isNewSession && !(await ownedBy(this.ownerStore, threadId, userId))) {
+      console.info(`[agui] reject foreign session: threadId=${threadId}, userId=${userId}`);
+      return sendAguiError(`thread_not_found: session '${threadId}' not found`);
+    }
+
+    const forwardHeaders = captureChatHeaders(req.headers, this.ctx.oafLoader?.forwardHeaderNames?.() ?? new Set());
+
+    if (Array.isArray(body.resume) && body.resume.length > 0) {
+      let results;
+      try {
+        results = translateResumes(body.resume);
+      } catch (err) {
+        return sendAguiError(`invalid_resume: ${err?.message ?? err}`);
+      }
+      const verdict = await this.consumeConfirm(threadId, results);
+      if (verdict.error) {
+        return sendAguiError(verdict.error === 'confirm_already_consumed'
+          ? `confirm_already_consumed: session '${threadId}' 的确认上下文已被消费`
+          : OafServerService.CONFIRM_CONTEXT_EXPIRED);
+      }
+      const rt = this.runtimeOf(threadId);
+      if (!rt.asking) {
+        return sendAguiError(OafServerService.CONFIRM_CONTEXT_EXPIRED);
+      }
+      const writer = SseWriter.open(res, this.heartbeatMs);
+      writer.aguiRenderer = createAguiTailRenderer(threadId, runId);
+      req.on('close', () => {
+        writer.detach();
+        rt.writers.delete(writer);
+      });
+      await this.resumeTurn(rt, verdict.decision, writer, {
+        runId,
+        aguiCodec: createAguiCodec(threadId, runId),
+      });
+      return;
+    }
+
+    const fileIds = resolveForwardedList(body.forwardedProps, 'fileIds', body.fileIds) ?? [];
+    const model = resolveForwardedString(body.forwardedProps, 'model', body.model);
+    const skills = resolveForwardedList(body.forwardedProps, 'skills', body.skills);
+    const tools = resolveForwardedList(body.forwardedProps, 'tools', body.tools);
+
+    let text = extractLatestUserText(body.messages) ?? '';
+    if (isJavaBlank(text) && fileIds.length === 0) {
+      return sendAguiError('invalid_input_error: no user message');
+    }
+
+    if (model != null) {
+      const requestedModel = model.trim();
+      if (!isSystemSelection(requestedModel)) {
+        const reject = this.modelCatalog ? await this.modelCatalog.validateSelectable(requestedModel) : null;
+        if (reject != null) return sendAguiError(`${reject}: ${requestedModel}`);
+      }
+    }
+
+    // /Skill 引用注入（与 /threads/chat 同口径）
+    try {
+      const disabled = await this.skillStateStore.disabledSet();
+      const enabledNames = new Set(Object.keys(this.catalogBriefs(disabled)));
+      const l4Rows = new Map();
+      if (!isJavaBlank(userId)) {
+        for (const row of await this.userSkillStore.listSkills(userId)) {
+          enabledNames.add(row.name);
+          l4Rows.set(row.name, row.content);
+        }
+      }
+      const allKnown = new Set(enabledNames);
+      for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
+      const configDir = this.ctx.oafLoader?.config?.configDir;
+      text = injectSkillReferences(text, enabledNames, (name) => {
+        const l4 = l4Rows.get(name);
+        if (l4 != null) return l4;
+        if (configDir != null) return readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8');
+        throw new Error(`skill '${name}' not found`);
+      }, allKnown);
+    } catch (err) {
+      console.warn('[agui] skill inject failed (skip):', err?.message ?? err);
+    }
+
+    await this.store.upsertSessionUser(threadId, userId);
+    if (model != null) {
+      const requestedModel = model.trim();
+      await this.store.upsertModel(threadId, isSystemSelection(requestedModel) ? '' : requestedModel);
+    }
+    if (!isJavaBlank(text)) {
+      void this.generateTitle(threadId, text, userId).catch((err) => console.warn('[title] task failed:', err?.message ?? err));
+    }
+
+    if (this.sandboxWorld) {
+      try {
+        await this.sandboxAcquire(threadId, userId);
+      } catch (err) {
+        if (err?.code === 'user_quota_exhausted') {
+          return sendAguiError(JSON.stringify({ type: 'error', code: 'user_quota_exhausted', quota: err.quota, bindings: err.bindings }));
+        }
+        console.warn(`[agui] sandbox acquire failed, fail-open (sid=${threadId}): ${err?.message ?? err}`);
+      }
+    }
+
+    const writer = SseWriter.open(res, this.heartbeatMs);
+    writer.aguiRenderer = createAguiTailRenderer(threadId, runId);
+    const rt = this.runtimeOf(threadId);
+    req.on('close', () => {
+      writer.detach();
+      rt.writers.delete(writer);
+    });
+
+    const externalPrefix = forwardedPrefix(req.headers);
+    void this.startTurn({
+      sessionId: threadId,
+      userId,
+      text,
+      fileIds,
+      writer,
+      externalPrefix,
+      sandboxPrechecked: this.sandboxWorld != null,
+      tools,
+      skills,
+      forwardHeaders,
+      runId,
+      aguiCodec: createAguiCodec(threadId, runId),
+    });
+  }
+
+  /** GET /agui/threads/{threadId}/events?afterSeq=&runId= —— AG-UI 断连续传（AF AguiRunController.events）。 */
+  async handleAguiThreads(req, res) {
+    const pathname = requestPath(req);
+    const m = /^\/agui\/threads\/([^/]+)\/events$/.exec(pathname);
+    if (!m) return sendNotFound(res, pathname);
+    const threadId = pathSessionId(decodeURIComponent(m[1]));
+    if (!(await this.ownedBy(threadId, req))) {
+      throw requestRejected(404, `Session '${threadId}' not found`);
+    }
+    const query = new URL(req.url, 'http://x').searchParams;
+    const afterSeqRaw = query.get('afterSeq');
+    const afterSeq = afterSeqRaw == null ? 0 : Number(afterSeqRaw);
+    if (!Number.isInteger(afterSeq)) throw badRequest(`afterSeq 参数不合法: ${afterSeqRaw}`);
+    const runIdRaw = query.get('runId');
+    const runId = isJavaBlank(runIdRaw) ? null : pathSessionId(runIdRaw);
+    const ac = new AbortController();
+    req.on('close', () => ac.abort());
+    const reason = await tailStream({
+      store: this.eventStore,
+      leaseHeld: (sid) => this.lease.isHeld(sid),
+      probe: (sid) => this.probe(sid),
+      findIntent: (sid) => this.intent.find(sid),
+      openWriter: () => SseWriter.open(res, this.heartbeatMs),
+      signal: ac.signal,
+      sessionId: threadId,
+      replyId: runId,
+      afterSeq,
+      heartbeatMs: this.heartbeatMs,
+      renderer: createAguiTailRenderer(threadId, runId ?? ''),
+    });
+    this.trace('agui-events', threadId, `closed reason=${reason} afterSeq=${afterSeq}`);
   }
 
   /** GET /threads/{sid}/status —— turn 状态（刷新恢复用；AF SessionStreamController.status 六态）。 */

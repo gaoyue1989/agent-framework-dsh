@@ -58,6 +58,16 @@ export class SseWriter {
     this.raw(`id:${seq}\ndata:${JSON.stringify(payload)}\n\n`);
   }
 
+  /** 同 seq 多帧（AG-UI pa 数组拆帧：组内共享同一个 id:<seq>，仅在组入口做单调去重） */
+  eventGroup(seq, payloads) {
+    if (!Array.isArray(payloads) || payloads.length === 0) return;
+    if (seq <= this.lastWrittenSeq) return;
+    this.lastWrittenSeq = seq;
+    for (const payload of payloads) {
+      this.raw(`id:${seq}\ndata:${JSON.stringify(payload)}\n\n`);
+    }
+  }
+
   end() {
     if (!this.alive) return;
     this.detach();

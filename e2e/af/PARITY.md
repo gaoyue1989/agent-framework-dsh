@@ -1,22 +1,22 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:21:08.023Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:31:36.212Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 163　❌ 23　🚫 3　⏭️ 4　⬜ 32**
+**合计 225 例：✅ 169　❌ 23　🚫 3　⏭️ 4　⬜ 26**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**163 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**169 / 218 通过**
 
-## api-agui（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 6，共 6）
+## api-agui（✅ 6 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 6）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| AG1 | AG1 run 基础帧序：RUN_STARTED→TEXT→RUN_FINISHED | ⬜ |  |
-| AG2 | AG2 AG-UI 轮对 native 面全程可见 | ⬜ |  |
-| AG3 | AG3 权限挂起：RUN_FINISHED 携带 interrupts，双面状态一致 | ⬜ |  |
-| AG4 | AG4 resume[] 批准恢复执行；重复消费双面 409 | ⬜ |  |
-| AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ⬜ |  |
-| AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ⬜ |  |
+| AG1 | AG1 run 基础帧序：RUN_STARTED→TEXT→RUN_FINISHED | ✅ |  |
+| AG2 | AG2 AG-UI 轮对 native 面全程可见 | ✅ |  |
+| AG3 | AG3 权限挂起：RUN_FINISHED 携带 interrupts，双面状态一致 | ✅ |  |
+| AG4 | AG4 resume[] 批准恢复执行；重复消费双面 409 | ✅ |  |
+| AG5 | AG5 run 中途断连：events 端点从游标续传补齐 RUN_FINISHED | ✅ |  |
+| AG6 | AG6 非法/无挂起 resume → RUN_ERROR 预检 | ✅ |  |
 
 ## api-core（✅ 90 / ❌ 0 / 🚫 3 / ⏭️ 1 / ⬜ 0，共 94）
 

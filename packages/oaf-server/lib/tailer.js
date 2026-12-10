@@ -75,8 +75,13 @@ export async function tailStream(opts) {
   const afterSeq = Number.isInteger(opts.afterSeq) ? opts.afterSeq : 0;
   const pollMs = Number(opts.pollMs ?? 300);
   const heartbeatMs = Number(opts.heartbeatMs ?? 20_000);
+  const renderer = opts.renderer ?? null;
   const scopedReply = replyId != null && replyId.trim() !== '';
   const isBlank = s => s == null || String(s).trim() === '';
+  const emitEvent = (writer, e) => {
+    if (renderer) writer.eventGroup(e.seq, renderer.render(e, sessionId));
+    else writer.event(e.seq, storedFrame(e, sessionId));
+  };
 
   // 订阅建立时先看一次排队意图：排队中的 turn 尚无事件，replyId 不在索引里是正常状态，
   // 不能让「索引缺失兜底」把长会话全量扫描一遍
@@ -109,7 +114,7 @@ export async function tailStream(opts) {
     }
   }
   const writer = openWriter();
-  for (const e of replay) writer.event(e.seq, storedFrame(e, sessionId));
+  for (const e of replay) emitEvent(writer, e);
   // 回放已见终态：按 replyId 收窄的订阅、或租约未被持有（上一 turn 已结束）→ 立即补 done 收流；
   // 租约仍被持有 = 持锁的是尚未产出事件的下一 turn，继续追赶
   if (st.donePending && !scopedReply && await leaseHeld(sessionId)) st.donePending = false;
@@ -119,7 +124,7 @@ export async function tailStream(opts) {
     // 缓冲里仍有事件：先发完（含竞态兜底补发的尾部事件），再收流
     if (st.buffer.length > 0) {
       const e = st.buffer.shift();
-      writer.event(e.seq, storedFrame(e, sessionId));
+      emitEvent(writer, e);
       st.cursor = e.seq;
       st.lastFrameAt = Date.now();
       st.lastDataAt = st.lastFrameAt;
@@ -129,17 +134,20 @@ export async function tailStream(opts) {
     // 终态补帧后立即关流（AF 的 Flux 完成即结束响应）：不关会让客户端停在 done 之后干等
     if (st.errorPending != null) {
       // 排队 turn 失败（超时/建立失败）：与对话流的 error 帧同词表
-      writer.control({ type: 'error', error: st.errorPending });
+      const frames = renderer ? renderer.errorFrames(st.errorPending) : [{ type: 'error', error: st.errorPending }];
+      for (const f of frames) writer.control(f);
       writer.end();
       return 'error';
     }
     if (st.donePending) {
-      writer.control({ type: 'done' });
+      const frames = renderer ? renderer.doneFrames() : [{ type: 'done' }];
+      for (const f of frames) writer.control(f);
       writer.end();
       return 'done';
     }
     if (st.interruptedPending) {
-      writer.control({ type: 'interrupted', reason: 'turn_interrupted' });
+      const frames = renderer ? renderer.interruptedFrames() : [{ type: 'interrupted', reason: 'turn_interrupted' }];
+      for (const f of frames) writer.control(f);
       writer.end();
       return 'interrupted';
     }

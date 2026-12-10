@@ -11,6 +11,7 @@
     "./tailer": "./lib/tailer.js",
     "./http": "./lib/http.js",
     "./sse": "./lib/sse.js",
+    "./agui": "./lib/agui.js",
     "./package.json": "./package.json"
   },
   "files": [
