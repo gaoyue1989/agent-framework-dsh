@@ -35,7 +35,7 @@ import { managedRouteFromConfig } from '@oaf/oaf-llm';
 import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
 import { createSandboxTools, OPEN_SANDBOX_IMAGE_DEFAULT, resolveInSandboxWorkspace } from '@oaf/oaf-tools/sandbox-tools';
 import { createSandbox, deleteSandbox, renewExpiration, pingAlive, uploadFile, downloadFile, fileInfo, execCommand } from '@oaf/oaf-tools/opensandbox-client';
-import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { externalBase, externalUrlAllowlisted, forwardedPrefix, safeLocationPrefix } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
@@ -566,8 +566,11 @@ function fileFlagEnabled(name) {
 }
 /** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
 const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export', 'user-skills']);
-/** Debug Console 静态资源根目录（AF classpath:/static/debug/）。 */
-const DEBUG_STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/debug');
+/** Debug Console / Monitor / Debug AG-UI 静态资源根目录（AF classpath:/static/{debug,monitor,debug-agui}/）。 */
+const STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static');
+const DEBUG_STATIC_ROOT = path.join(STATIC_ROOT, 'debug');
+const MONITOR_STATIC_ROOT = path.join(STATIC_ROOT, 'monitor');
+const DEBUG_AGUI_STATIC_ROOT = path.join(STATIC_ROOT, 'debug-agui');
 const DEBUG_STATIC_MIME = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
@@ -3290,10 +3293,21 @@ class OafServerService extends Service {
     // /threads/{sid}/** 与 /threads 列表
     register({ kind: 'prefix', path: '/threads', handler: (req, res) => this.handleThreads(req, res) });
 
-    // Debug Console 入口与静态资源（AF DebugController + classpath:/static/debug/）
-    // /debug/monitor、/debug/user-skills、/debug/sandbox-* 均比 /debug 更具体，优先命中
-    register({ kind: 'exact', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleDebugRedirect(req, res) });
-    register({ kind: 'prefix', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleDebugStatic(req, res) });
+    // Debug Console / Monitor 独立页入口与静态资源（AF DebugController / MonitorPageController）
+    // /debug/monitor、/debug/user-skills、/debug/sandbox-*、/debug/config/* 等均比 /debug 更具体，优先命中
+    register({ kind: 'exact', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleStaticRedirect(req, res, '/debug') });
+    register({ kind: 'prefix', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleStaticAsset(req, res, '/debug', DEBUG_STATIC_ROOT) });
+    register({ kind: 'exact', path: '/monitor', methods: ['GET'], handler: (req, res) => this.handleStaticRedirect(req, res, '/monitor') });
+    register({ kind: 'prefix', path: '/monitor', methods: ['GET'], handler: (req, res) => this.handleStaticAsset(req, res, '/monitor', MONITOR_STATIC_ROOT) });
+
+    // DebugApiController 调试数据面（/debug/config/{env,oaf}、/debug/database/status、/debug/memory、/debug/sandbox、/debug/workspace、/debug/logs）
+    register({ kind: 'exact', path: '/debug/config/env', methods: ['GET'], handler: (req, res) => this.handleDebugConfigEnv(req, res) });
+    register({ kind: 'exact', path: '/debug/config/oaf', methods: ['GET'], handler: (req, res) => this.handleDebugConfigOaf(req, res) });
+    register({ kind: 'exact', path: '/debug/database/status', methods: ['GET'], handler: (req, res) => this.handleDebugDatabaseStatus(req, res) });
+    register({ kind: 'exact', path: '/debug/memory', methods: ['GET'], handler: (req, res) => this.handleDebugMemory(req, res) });
+    register({ kind: 'exact', path: '/debug/sandbox', methods: ['GET'], handler: (req, res) => this.handleDebugSandbox(req, res) });
+    register({ kind: 'exact', path: '/debug/workspace', methods: ['GET'], handler: (req, res) => this.handleDebugWorkspace(req, res) });
+    register({ kind: 'exact', path: '/debug/logs', methods: ['GET'], handler: (req, res) => this.handleDebugLogs(req, res) });
 
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
@@ -3352,10 +3366,12 @@ class OafServerService extends Service {
     // MCP Apps：卡片工具代理（H8 ask 拦截 / M4 app_only 经代理可调）+ 资源占位
     register({ kind: 'prefix', path: '/mcp', methods: ['GET', 'POST'], handler: (req, res) => this.handleMcpProxy(req, res) });
 
-    // AG-UI 协议面（AF AguiRunController，受 AGENT_AGUI_ENABLED=true 门控；默认关闭返回 404，SKL-L2）
+    // AG-UI 协议面（AF AguiRunController + DebugAguiController，受 AGENT_AGUI_ENABLED=true 门控；默认关闭返回 404，SKL-L2）
     if (isAguiEnabled()) {
       register({ kind: 'exact', path: '/agui/runs', methods: ['POST'], handler: (req, res) => this.handleAguiRuns(req, res) });
       register({ kind: 'prefix', path: '/agui/threads', methods: ['GET'], handler: (req, res) => this.handleAguiThreads(req, res) });
+      register({ kind: 'exact', path: '/debug-agui', methods: ['GET'], handler: (req, res) => this.handleStaticRedirect(req, res, '/debug-agui') });
+      register({ kind: 'prefix', path: '/debug-agui', methods: ['GET'], handler: (req, res) => this.handleStaticAsset(req, res, '/debug-agui', DEBUG_AGUI_STATIC_ROOT) });
     }
 
     // Agent Protocol 协议面（/tasks*，受 AGENT_PROTOCOL_ENABLED=true 门控；关闭不装配）
@@ -3610,21 +3626,22 @@ class OafServerService extends Service {
     }
   }
 
-  // ── Debug Console 入口与静态资源（AF DebugController + classpath:/static/debug/）──
+  // ── Debug Console / Monitor / Debug AG-UI 入口与静态资源（AF DebugController / MonitorPageController / DebugAguiController）──
 
-  /** GET /debug（无尾斜杠）→ 302 到带外部前缀的 /debug/；前缀经 safeLocationPrefix 校验防开放重定向。 */
-  handleDebugRedirect(req, res) {
+  /** GET /{mount}（无尾斜杠）→ 302 到带外部前缀的 /{mount}/；前缀经 safeLocationPrefix 校验防开放重定向。 */
+  handleStaticRedirect(req, res, mountPath) {
     const prefix = safeLocationPrefix(req.headers);
-    const location = prefix ? `${prefix}/debug/` : '/debug/';
+    const location = prefix ? `${prefix}${mountPath}/` : `${mountPath}/`;
     res.writeHead(302, { Location: location });
     res.end();
   }
 
-  /** GET /debug/ 与 /debug/*：托管 static/debug/ 静态资源，拒绝路径穿越与目录列举。 */
-  handleDebugStatic(req, res) {
+  /** GET /{mount}/ 与 /{mount}/*：托管对应静态资源目录，拒绝路径穿越与目录列举。 */
+  handleStaticAsset(req, res, mountPath, staticRoot) {
     const pathname = requestPath(req);
-    const rawRel = pathname === '/debug/' ? 'index.html'
-      : (pathname.startsWith('/debug/') ? pathname.slice('/debug/'.length) : '');
+    const slashMount = `${mountPath}/`;
+    const rawRel = pathname === slashMount ? 'index.html'
+      : (pathname.startsWith(slashMount) ? pathname.slice(slashMount.length) : '');
     if (!rawRel) return sendNotFound(res, pathname);
     let rel;
     try {
@@ -3636,8 +3653,8 @@ class OafServerService extends Service {
       || rel.split('/').some((seg) => seg === '..')) {
       return sendNotFound(res, pathname);
     }
-    const target = path.resolve(DEBUG_STATIC_ROOT, rel);
-    if (target !== DEBUG_STATIC_ROOT && !target.startsWith(`${DEBUG_STATIC_ROOT}${path.sep}`)) {
+    const target = path.resolve(staticRoot, rel);
+    if (target !== staticRoot && !target.startsWith(`${staticRoot}${path.sep}`)) {
       return sendNotFound(res, pathname);
     }
     let st;
@@ -3655,6 +3672,254 @@ class OafServerService extends Service {
       'Content-Length': body.length,
     });
     res.end(req.method === 'HEAD' ? undefined : body);
+  }
+
+  // ── DebugApiController 调试数据面 ──
+
+  static maskSecret(secret) {
+    const s = secret == null ? '' : String(secret);
+    if (!s.trim()) return '(未配置)';
+    if (s.length <= 8) return '****';
+    return `${s.slice(0, 4)}****${s.slice(-4)}`;
+  }
+
+  /** GET /debug/config/env：运行环境配置（敏感值脱敏）。 */
+  handleDebugConfigEnv(_req, res) {
+    return sendJson(res, 200, {
+      llm: {
+        api_key: OafServerService.maskSecret(process.env.LLM_API_KEY),
+        model_id: process.env.LLM_MODEL_ID ?? this.config.systemModel ?? '',
+        base_url: process.env.LLM_BASE_URL ?? '',
+        provider: process.env.LLM_PROVIDER ?? 'openai',
+        temperature: Number(process.env.LLM_TEMPERATURE ?? 0.7),
+        max_tokens: Number(process.env.LLM_MAX_TOKENS ?? 4096),
+        timeout: Number(process.env.LLM_TIMEOUT ?? 120),
+        fallback_model_id: process.env.LLM_FALLBACK_MODEL_ID ?? '',
+      },
+      server: {
+        host: process.env.SERVER_HOST ?? '0.0.0.0',
+        port: Number(process.env.SERVER_PORT ?? 8080),
+      },
+      checkpoint: {
+        jdbc_url: process.env.CHECKPOINT_JDBC_URL ?? '',
+        username: process.env.CHECKPOINT_USERNAME ?? '',
+        password: OafServerService.maskSecret(process.env.CHECKPOINT_PASSWORD),
+        table_prefix: process.env.CHECKPOINT_TABLE_PREFIX ?? '',
+      },
+      config_dir: this.ctx?.oafLoader?.configDir ?? process.env.AGENT_CONFIG_DIR ?? '',
+      storage_dir: process.env.FILE_STORAGE_LOCAL_DIR ?? '',
+    });
+  }
+
+  /** GET /debug/config/oaf：OAF 配置（AGENTS.md frontmatter + 动态技能目录）。 */
+  handleDebugConfigOaf(_req, res) {
+    const fm = this.ctx?.oafLoader?.frontmatter ?? {};
+    const skills = Array.isArray(this.ctx?.oafLoader?.skills)
+      ? this.ctx.oafLoader.skills.map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)
+      : (Array.isArray(fm.skills) ? fm.skills : []);
+    const mcpServers = (this.ctx?.oafLoader?.mcpServers ?? fm.mcpServers ?? []).map((m) => ({
+      vendor: m?.vendor ?? '',
+      server: m?.server ?? '',
+      version: m?.version ?? '',
+      required: Boolean(m?.required),
+    }));
+    const subAgents = (fm.subAgents ?? []).map((a) => ({
+      agent: a?.agent ?? '',
+      role: a?.role ?? '',
+      required: Boolean(a?.required),
+      delegations: Array.isArray(a?.delegations) ? a.delegations : [],
+    }));
+    return sendJson(res, 200, {
+      name: fm.name ?? this.config.name ?? this.config.agentName ?? '',
+      vendorKey: fm.vendorKey ?? '',
+      agentKey: fm.agentKey ?? '',
+      version: fm.version ?? this.config.version ?? '1.0.0',
+      slug: fm.slug ?? this.ctx?.oafLoader?.slug ?? this.config.slug ?? '',
+      description: fm.description ?? this.config.description ?? '',
+      author: fm.author ?? '',
+      license: fm.license ?? '',
+      tags: Array.isArray(fm.tags) ? fm.tags : [],
+      tools: Array.isArray(fm.tools) ? fm.tools : [],
+      deniedTools: Array.isArray(fm.deniedTools) ? fm.deniedTools : [],
+      skills,
+      mcpServers,
+      subAgents,
+      model: fm.model ? { provider: fm.model.provider ?? '', name: fm.model.name ?? '' } : null,
+      runtimeConfig: fm.runtimeConfig ? {
+        temperature: fm.runtimeConfig.temperature ?? null,
+        maxTokens: fm.runtimeConfig.maxTokens ?? null,
+        requireConfirmation: Boolean(fm.runtimeConfig.requireConfirmation),
+      } : null,
+    });
+  }
+
+  /** GET /debug/database/status：数据库连接状态 + 核心表行数统计 + 连接池状态。 */
+  async handleDebugDatabaseStatus(_req, res) {
+    if (!this.pool) {
+      return sendJson(res, 200, { connected: false, error: 'Database pool not initialized' });
+    }
+    try {
+      const tables = {};
+      for (const tbl of ['agent_state', 'agent_fs', 'file_asset']) {
+        try {
+          const [rows] = await this.pool.query(`SELECT COUNT(*) AS cnt FROM ${tbl}`);
+          tables[tbl] = { rows: Number(rows?.[0]?.cnt ?? 0) };
+        } catch (err) {
+          tables[tbl] = { error: err?.message ?? String(err) };
+        }
+      }
+      const rawUrl = process.env.CHECKPOINT_JDBC_URL ?? '';
+      const maskedUrl = rawUrl.replace(/(password=)[^&]*/gi, '$1****');
+      const poolInfo = this.pool.pool;
+      const connectionPool = poolInfo ? {
+        active: (poolInfo._allConnections?.length ?? 0) - (poolInfo._freeConnections?.length ?? 0),
+        idle: poolInfo._freeConnections?.length ?? 0,
+        total: poolInfo._allConnections?.length ?? 0,
+        max: poolInfo.config?.connectionLimit ?? -1,
+      } : { type: 'mysql2' };
+      return sendJson(res, 200, {
+        connected: true,
+        database: 'MySQL',
+        url: maskedUrl,
+        tables,
+        connection_pool: connectionPool,
+      });
+    } catch (err) {
+      return sendJson(res, 200, { connected: false, error: err?.message ?? String(err) });
+    }
+  }
+
+  /** GET /debug/memory：从 agent_fs 读取 MEMORY.md 与 memory/ 文件，按用户分组。 */
+  async handleDebugMemory(_req, res) {
+    const users = {};
+    if (!this.pool) return sendJson(res, 200, { users });
+    try {
+      const [rows] = await this.pool.query(
+        `SELECT namespace_path, item_key, value_json, updated_at FROM agent_fs
+         WHERE item_key = '/MEMORY.md' OR item_key = 'MEMORY.md'
+            OR item_key LIKE 'memory/%' OR item_key LIKE '/memory/%'
+         ORDER BY namespace_path, item_key`,
+      );
+      for (const row of rows ?? []) {
+        const ns = String(row.namespace_path ?? '');
+        const itemKey = String(row.item_key ?? '');
+        const parts = ns.split('\x1f').filter(Boolean);
+        const userKey = parts[0] || ns || 'default';
+        if (!users[userKey]) {
+          users[userKey] = { namespace: ns, files: [] };
+        }
+        let content = '';
+        try {
+          const parsed = typeof row.value_json === 'string' ? JSON.parse(row.value_json) : row.value_json;
+          content = typeof parsed?.content === 'string' ? parsed.content : '';
+        } catch {
+          content = '';
+        }
+        const updatedMs = Number(row.updated_at ?? 0);
+        users[userKey].files.push({
+          path: itemKey,
+          size: content.length,
+          content,
+          updated_at: updatedMs > 0 ? new Date(updatedMs).toISOString() : '',
+        });
+        if (itemKey === '/MEMORY.md' || itemKey === 'MEMORY.md') {
+          users[userKey].memory_md = content;
+        }
+      }
+      return sendJson(res, 200, { users });
+    } catch (err) {
+      return sendJson(res, 200, { users, error: err?.message ?? String(err) });
+    }
+  }
+
+  /** GET /debug/sandbox：沙箱配置回显。 */
+  handleDebugSandbox(_req, res) {
+    const enabled = Boolean(this.sandboxWorld)
+      || ['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase());
+    return sendJson(res, 200, {
+      enabled,
+      image: process.env.SANDBOX_IMAGE ?? OPEN_SANDBOX_IMAGE_DEFAULT,
+      timeout_minutes: Number(process.env.SANDBOX_TIMEOUT_MINUTES ?? 30),
+      memory_mb: Number(process.env.SANDBOX_MEMORY_MB ?? 2048),
+      cpu_count: Number(process.env.SANDBOX_CPU_COUNT ?? 2),
+      server_url: process.env.OPENSANDBOX_SERVER_URL ?? '',
+      api_key_configured: Boolean(String(process.env.OPENSANDBOX_API_KEY ?? '').trim()),
+    });
+  }
+
+  /** GET /debug/workspace：本地工作目录文件列表（深度 6 / 最多 500 项，跳过符号链接与 .skills-cache）。 */
+  handleDebugWorkspace(_req, res) {
+    const baseDir = process.env.WORKSPACE_BASE_DIR || process.cwd();
+    const wsRoot = path.join(baseDir, '.agentscope', 'workspace');
+    const sandboxMode = Boolean(this.sandboxWorld)
+      || ['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase());
+    if (!existsSync(wsRoot)) {
+      return sendJson(res, 200, {
+        exists: false,
+        path: wsRoot,
+        files: [],
+        truncated: false,
+        sandbox_mode: sandboxMode,
+      });
+    }
+    const maxFiles = 500;
+    const maxDepth = 6;
+    const files = [];
+    let truncated = false;
+    const walk = (dir, depth) => {
+      if (depth > maxDepth || truncated) return;
+      let entries;
+      try {
+        entries = readdirSync(dir);
+      } catch {
+        return;
+      }
+      for (const name of entries) {
+        if (truncated) return;
+        const full = path.join(dir, name);
+        let st;
+        try {
+          st = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          if (name === '.skills-cache') continue;
+          walk(full, depth + 1);
+        } else if (st.isFile()) {
+          if (files.length >= maxFiles) {
+            truncated = true;
+            return;
+          }
+          files.push({
+            path: path.relative(wsRoot, full).split(path.sep).join('/'),
+            size: st.size,
+            modified: st.mtime.toISOString(),
+          });
+        }
+      }
+    };
+    walk(wsRoot, 0);
+    return sendJson(res, 200, {
+      exists: true,
+      path: wsRoot,
+      files,
+      truncated,
+      sandbox_mode: sandboxMode,
+    });
+  }
+
+  /** GET /debug/logs：系统日志接口（level/limit 约束与 AF 一致）。 */
+  handleDebugLogs(req, res) {
+    const q = new URL(req.url, 'http://x').searchParams;
+    const level = q.get('level') || 'all';
+    const rawLimit = Number(q.get('limit') ?? 100);
+    const max = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 100, 1), 500);
+    const logs = (this.recentLogs ?? [])
+      .filter((entry) => level === 'all' || String(entry?.level ?? '').toLowerCase() === level.toLowerCase())
+      .slice(-max);
+    return sendJson(res, 200, { logs, level, total: logs.length });
   }
 
   // ── 运营监控（AF DebugApiController：GET /debug/monitor/*）──
@@ -4061,6 +4326,12 @@ class OafServerService extends Service {
 
     // 记录会话-用户映射
     await this.store.upsertSessionUser(sessionId, userId);
+    // 会话模型切换：首条消息或后续消息携带 model 时同步落库（'' / 'system' 清空绑定回落系统模型）
+    if (body.model != null) {
+      const modelId = String(body.model).trim();
+      const appliedModel = ['', 'system'].includes(modelId) ? '' : modelId;
+      await this.store.upsertModel(sessionId, appliedModel);
+    }
     // 会话标题：首条用户消息后异步调标题模型（已有标题 / 正在生成时内部跳过，失败回退首条消息截断）
     void this.generateTitle(sessionId, text, userId).catch((err) => console.warn('[title] task failed:', err?.message ?? err));
 

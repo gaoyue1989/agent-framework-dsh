@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:59:08.728Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T09:10:38.647Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 193　❌ 23　🚫 3　⏭️ 6　⬜ 0**
+**合计 225 例：✅ 216　❌ 0　🚫 3　⏭️ 6　⬜ 0**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**193 / 216 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**216 / 216 通过**
 
 ## api-agui（✅ 6 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 6）
 
@@ -271,38 +271,38 @@
 | L3 | L3 LRU 复用：占满后空闲行被继承（同 sandboxId + renew 计数 +1） | ✅ |  |
 | L9 | L9 到期重建：/admin/destroy 模拟 GC → 下 turn 重建 + 新绑定（对 turn 透明） | ✅ |  |
 
-## ui（✅ 1 / ❌ 22 / 🚫 0 / ⏭️ 2 / ⬜ 0，共 25）
+## ui（✅ 23 / ❌ 0 / 🚫 0 / ⏭️ 2 / ⬜ 0，共 25）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| U-SK1 | U-SK1 用户技能面板提示文案分档（非沙箱 / 沙箱） | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoContainText[2m([22m[32mexpected[39m[2m)[22m failed |
-| U-SK2 | U-SK2 加载用户 → 编辑保存 → 删除 → 从包内下发 | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m([22m[2m)[22m failed |
-| U-SK3 | U-SK3 并发加载不错位：行操作永远作用于该行对应的用户 | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m([22m[2m)[22m failed |
-| U-SK4 | U-SK4 明细读取 5xx 不得当成“技能不存在”回落空内容新建 | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m([22m[2m)[22m failed |
-| U-SK5 | U-SK5 索引触顶截断必须显式提示（不得把子集当全集） | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoContainText[2m([22m[32mexpected[39m[2m)[22m failed |
-| U-SK6 | U-SK6 索引接口失败必须醒目提示（不得静默显示 0 user(s)） | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoContainText[2m([22m[32mexpected[39m[2m)[22m failed |
-| U-SK7 | U-SK7 删除标记（tombstone）与写入栅栏必须显式提示 | ❌ | Error: [2mexpect([22m[31mlocator[39m[2m).[22mtoBeVisible[2m([22m[2m)[22m failed |
-| U1 | U1 模块渲染冒烟（10 路由无报错） | ❌ | Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBeGreaterThanOrEqual[2m([22m[32mexpected[39m[2m)[22m |
-| U10 | U10 附件上传对话（UI 面） | ❌ | TimeoutError: locator.setInputFiles: Timeout 15000ms exceeded. |
+| U-SK1 | U-SK1 用户技能面板提示文案分档（非沙箱 / 沙箱） | ✅ |  |
+| U-SK2 | U-SK2 加载用户 → 编辑保存 → 删除 → 从包内下发 | ✅ |  |
+| U-SK3 | U-SK3 并发加载不错位：行操作永远作用于该行对应的用户 | ✅ |  |
+| U-SK4 | U-SK4 明细读取 5xx 不得当成“技能不存在”回落空内容新建 | ✅ |  |
+| U-SK5 | U-SK5 索引触顶截断必须显式提示（不得把子集当全集） | ✅ |  |
+| U-SK6 | U-SK6 索引接口失败必须醒目提示（不得静默显示 0 user(s)） | ✅ |  |
+| U-SK7 | U-SK7 删除标记（tombstone）与写入栅栏必须显式提示 | ✅ |  |
+| U1 | U1 模块渲染冒烟（10 路由无报错） | ✅ |  |
+| U10 | U10 附件上传对话（UI 面） | ✅ |  |
 | U11 | U11 文件交付下载卡片与历史回放 | ⏭️ | 上游 skip/fixme |
-| U13 | U13 OAF 打包下载卡片（实时渲染 + 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U14 | U14 会话模型切换：下拉选择→绑定生效→切会话恢复→新建重置 | ❌ | TimeoutError: locator.click: Timeout 15000ms exceeded. |
-| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ❌ | TimeoutError: locator.click: Timeout 15000ms exceeded. |
-| U15 | U15 压缩分隔条历史回放（归档合并视图渲染） | ❌ | TimeoutError: locator.waitFor: Timeout 30000ms exceeded. |
-| U16 | U16 分段渲染顺序（开场文本先于工具组：实时流 + blocks 历史回放） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
+| U13 | U13 OAF 打包下载卡片（实时渲染 + 历史回放） | ✅ |  |
+| U14 | U14 会话模型切换：下拉选择→绑定生效→切会话恢复→新建重置 | ✅ |  |
+| U14b | U14b 绑定模型删除回落 system + 禁用模型切换失败回滚 | ✅ |  |
+| U15 | U15 压缩分隔条历史回放（归档合并视图渲染） | ✅ |  |
+| U16 | U16 分段渲染顺序（开场文本先于工具组：实时流 + blocks 历史回放） | ✅ |  |
 | U17 | U17 /debug-agui/ 页面启动冒烟：无脚本错误，入口 JS/CSS 资源齐全且全部 200 | ✅ |  |
-| U18 | U18 阶段时间线渲染：兜底阶段帧落为 1 步，折叠态可来回切换 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U19 | U19 终态错误不重连：流内终态 error 帧直接收尾；续传 4xx 不再退避重试 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U2 | U2 基础对话流式回复 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U3 | U3 会话列表与回放 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U4 | U4 HITL 批准全流程与恢复流工具摘要 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U5 | U5 HITL 拒绝 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U6 | U6 MCP App 卡片全链路 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
-| U7 | U7 刷新恢复（working 态续传） | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
+| U18 | U18 阶段时间线渲染：兜底阶段帧落为 1 步，折叠态可来回切换 | ✅ |  |
+| U19 | U19 终态错误不重连：流内终态 error 帧直接收尾；续传 4xx 不再退避重试 | ✅ |  |
+| U2 | U2 基础对话流式回复 | ✅ |  |
+| U3 | U3 会话列表与回放 | ✅ |  |
+| U4 | U4 HITL 批准全流程与恢复流工具摘要 | ✅ |  |
+| U5 | U5 HITL 拒绝 | ✅ |  |
+| U6 | U6 MCP App 卡片全链路 | ✅ |  |
+| U7 | U7 刷新恢复（working 态续传） | ✅ |  |
 | U8 | U8 刷新恢复（waiting_confirm 确认卡重建） | ⏭️ | 上游 skip/fixme |
 
-## ui-multi（✅ 0 / ❌ 1 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 1）
+## ui-multi（✅ 1 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 1）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| U9 | U9 多副本 LB 页面冒烟与刷新续传 | ❌ | TimeoutError: locator.fill: Timeout 15000ms exceeded. |
+| U9 | U9 多副本 LB 页面冒烟与刷新续传 | ✅ |  |
