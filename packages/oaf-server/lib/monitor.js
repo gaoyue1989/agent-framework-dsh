@@ -308,8 +308,8 @@ export class MonitorService {
           params.push(scope.userId.trim());
         }
         if (hasText(keyword)) {
-          sql.push('AND (su.title LIKE ? OR su.session_id LIKE ?) ');
-          const kw = `%${keyword.trim()}%`;
+          sql.push("AND (su.title LIKE ? ESCAPE '!' OR su.session_id LIKE ? ESCAPE '!') ");
+          const kw = `%${escapeLike(keyword.trim())}%`;
           params.push(kw, kw);
         }
         const fromUtc = parseQueryBoundToUtcSql(scope?.from, false);
@@ -416,11 +416,11 @@ export class MonitorService {
         if (kw != null) {
           // 正文在 JSON 中可能被转义（引号 / 反斜杠）：原样与 JSON 转义两种形态都粗筛；两种形态相同时只绑一个参数
           const jsonKw = jsonEscaped(kw);
-          sql.push('AND (sm.msg_data LIKE ?');
-          params.push(`%${kw}%`);
+          sql.push("AND (sm.msg_data LIKE ? ESCAPE '!'");
+          params.push(`%${escapeLike(kw)}%`);
           if (jsonKw !== kw) {
-            sql.push(' OR sm.msg_data LIKE ?');
-            params.push(`%${jsonKw}%`);
+            sql.push(" OR sm.msg_data LIKE ? ESCAPE '!'");
+            params.push(`%${escapeLike(jsonKw)}%`);
           }
           sql.push(') ');
         }
@@ -657,4 +657,9 @@ export class MonitorService {
     }
     return { messageCounts, turnCounts, errorCounts, pendingSessions };
   }
+}
+
+/** SQL LIKE 通配符转义（配合 `ESCAPE '!'`，对齐 AF DebugApiController.escapeLike）。 */
+export function escapeLike(raw) {
+  return String(raw ?? '').replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');
 }

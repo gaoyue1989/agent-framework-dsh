@@ -227,7 +227,7 @@ test('sessions：session_user 驱动 + 消息轨最近写入时间与 updated_at
   ]);
   assert.deepEqual(Object.keys(body.sessions[0]), ['session_id', 'user_id', 'title', 'model', 'created_at', 'updated_at', 'message_count', 'turn_count', 'error_count', 'has_error', 'pending_confirm']);
   const list = pool.calls.at(-1);
-  assert.equal(list.sql, `${SESSIONS_SQL}AND su.user_id = ? AND (su.title LIKE ? OR su.session_id LIKE ?) AND su.updated_at >= ? AND su.updated_at <= ? ) t `
+  assert.equal(list.sql, `${SESSIONS_SQL}AND su.user_id = ? AND (su.title LIKE ? ESCAPE '!' OR su.session_id LIKE ? ESCAPE '!') AND su.updated_at >= ? AND su.updated_at <= ? ) t `
     + 'ORDER BY GREATEST(t.updated_at, COALESCE(t.state_updated_at, t.created_at)) DESC LIMIT ?');
   assert.deepEqual(list.params, ['u1', '%关键词%', '%关键词%', '2026-11-30 16:00:00.000', '2026-12-31 15:59:59.999', 101], '时间过滤作用于 su.updated_at；扫描窗口 = offset + limit + 1');
   assert.deepEqual(pool.stats(), { acquired: 1, released: 1 });
@@ -297,7 +297,7 @@ test('messages：归档轨 JOIN session_user（slot 双形态归属）；只列�
     content_length: 'echo 结果 Mark-ok'.length, created_at: display('2026-12-08T01:56:00.000Z'), msg_id: 'm5', trace_id: '',
   });
   // 关键词路径：LIKE 粗筛参数原样（未转义形态相同则只绑一个）；扫描上限 1000 + 1
-  assert.equal(pool.calls[0].sql, `${MSG_SELECT}AND su.user_id = ? AND sm.created_at >= ? AND sm.created_at <= ? AND (sm.msg_data LIKE ?) ORDER BY sm.id DESC LIMIT ?`);
+  assert.equal(pool.calls[0].sql, `${MSG_SELECT}AND su.user_id = ? AND sm.created_at >= ? AND sm.created_at <= ? AND (sm.msg_data LIKE ? ESCAPE '!') ORDER BY sm.id DESC LIMIT ?`);
   assert.deepEqual(pool.calls[0].params, ['message', 'u1', '2026-12-08 00:00:00.000', '2026-12-09 00:00:00.000', '%mark%', 1001]);
   assert.deepEqual(pool.stats(), { acquired: 1, released: 1 });
 
@@ -310,7 +310,7 @@ test('messages：归档轨 JOIN session_user（slot 双形态归属）；只列�
 
   // 关键词含引号：原样与 JSON 转义两种形态分别粗筛
   await service.messages({}, { keyword: 'say "hi', limit: 10, offset: 0 });
-  assert.equal(pool.calls.at(-1).sql.includes('AND (sm.msg_data LIKE ? OR sm.msg_data LIKE ?) '), true);
+  assert.equal(pool.calls.at(-1).sql.includes("AND (sm.msg_data LIKE ? ESCAPE '!' OR sm.msg_data LIKE ? ESCAPE '!') "), true);
   assert.deepEqual(pool.calls.at(-1).params.slice(1), ['%say "hi%', '%say \\"hi%', 1001]);
 
   // 非法时间界：告警并忽略

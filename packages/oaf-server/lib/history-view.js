@@ -135,15 +135,23 @@ function collectToolResults(nodes, maxChars) {
       const state = textOf(block.state);
       // 官方 ToolResultState 的序列化值：success/error/interrupted/denied/running
       if (!isJavaBlank(state)) entry.state = state;
-      const output = maskSensitiveText(extractOutputText(block.output));
-      if (output !== '') {
-        if (maxChars > 0 && output.length > maxChars) {
-          // 截断保留前 maxChars 字符，并标记供前端提示「已截断」
-          entry.output = output.slice(0, maxChars);
+      const raw = extractOutputText(block.output);
+      if (raw !== '') {
+        const fullLength = raw.length;
+        if (maxChars > 0 && fullLength > maxChars) {
+          // 预截断后再脱敏（防大输出 ReDoS / CPU 尖刺，保留边界 padding 避免截断破坏密钥匹配）
+          entry.output = maskSensitiveTextBounded(raw, maxChars);
           entry.output_truncated = true;
-          entry.output_full_length = output.length;
+          entry.output_full_length = fullLength;
         } else {
-          entry.output = output;
+          const output = maskSensitiveText(raw);
+          if (maxChars > 0 && output.length > maxChars) {
+            entry.output = output.slice(0, maxChars);
+            entry.output_truncated = true;
+            entry.output_full_length = output.length;
+          } else {
+            entry.output = output;
+          }
         }
       }
       byId.set(id, entry);
@@ -521,8 +529,9 @@ export const stripUploadHints = (text) => {
 
 /** 遮掩标记（与前端 maskInput 的展示文案一致）。 */
 const MASKED = '••••••（已遮掩）';
-// 键值形态：敏感键 + 分隔符 + 可选引号 + 值（≥8 位凭据字符集）+ 可选引号；引号随值一并吞掉
-const SENSITIVE_KV = /(["'\w-]*(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key|密钥|密码)["'\w-]*\s*[:：=]\s*)(["']?)([A-Za-z0-9_\-./+=]{8,})(["']?)/gi;
+const MASK_BOUNDARY_PADDING = 256;
+// 键值形态：有界键名（防超长无分隔符 base64 触发回溯 ReDoS）+ 分隔符 + 可选引号 + 值（≥8 位凭据字符集）+ 可选引号
+const SENSITIVE_KV = /(?<![A-Za-z0-9_])(["'\w-]{0,48}(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key|密钥|密码)["'\w-]{0,48}\s*[:：=]\s*)(["']?)([A-Za-z0-9_\-./+=]{8,})(["']?)/gi;
 const PLATFORM_TOKEN = /tp-[A-Za-z0-9]{16,}/g;
 const BEARER_TOKEN = /(bearer\s+)[A-Za-z0-9._\-]{16,}/gi;
 
@@ -533,6 +542,18 @@ export function maskSensitiveText(text) {
     .replace(SENSITIVE_KV, (whole, key, _q1, value) => (/^\d+$/.test(value) ? whole : `${key}${MASKED}`))
     .replace(PLATFORM_TOKEN, MASKED)
     .replace(BEARER_TOKEN, (whole, prefix) => `${prefix}${MASKED}`);
+}
+
+/** 先按 maxChars + padding 预截断再脱敏，最后裁回 maxChars（AF StateDataParser.maskSensitiveTextBounded）。 */
+export function maskSensitiveTextBounded(text, maxChars) {
+  if (!text) return text;
+  const s = String(text);
+  if (!(maxChars > 0)) return maskSensitiveText(s);
+  const windowText = s.length > maxChars + MASK_BOUNDARY_PADDING
+    ? s.slice(0, maxChars + MASK_BOUNDARY_PADDING)
+    : s;
+  const masked = maskSensitiveText(windowText);
+  return masked.length > maxChars ? masked.slice(0, maxChars) : masked;
 }
 
 /** confirm_context 行 → history 的 pendingConfirm 视图（content 为挂起时的原始参数 JSON，供恢复执行回填）。 */

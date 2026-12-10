@@ -147,7 +147,7 @@ export function presetLoggedSystemText(text) {
 export function buildSystemPrompt({
   systemPrompt, agentName, workspace, threadId, skills, contextEntries, stageEnabled = true,
   description = '', model = { provider: 'openai', name: '' }, runtimeConfig = { temperature: 0.7, maxTokens: 4096 },
-  date = new Date(), osLine = formatOsLine(), uiContextText = '',
+  date = new Date(), osLine = formatOsLine(), uiContextText = '', turnSystemPrompt = '',
 }) {
   const body = String(systemPrompt ?? '');
   const agentsMd = workspaceAgentsMd({ name: agentName, description, model, runtimeConfig, systemPrompt: body });
@@ -159,6 +159,11 @@ export function buildSystemPrompt({
   prompt += `${indentBlock(agentsMd)}${PROMPT_LOADED_TAIL}`;
   // 技能段收尾自带一个换行；无技能时整段不出，只留一个换行（录制口径：skills:[] 轮）
   prompt += renderSkillsSection(skills) || '\n';
+  // 每轮动态 systemPrompt（AF TurnSystemPromptMiddleware order=2：位于基础提示词/技能段之后、会话上下文注入之前）
+  const extraTurnPrompt = String(turnSystemPrompt ?? '').trim();
+  if (extraTurnPrompt) {
+    prompt = `${prompt.trimEnd()}\n\n${extraTurnPrompt}\n`;
+  }
   // 注入段（录制口径的衔接）：去掉技能段的结尾换行后接 SECTION_HEADER，末尾补一个换行再接后续段
   const context = renderContextEntries(contextEntries);
   if (context) prompt = `${prompt.trimEnd()}${CONTEXT_HEADER}${CONTEXT_LEAD}${context}\n`;

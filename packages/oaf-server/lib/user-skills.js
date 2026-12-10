@@ -27,7 +27,7 @@ const pathSafe = (key) => {
   s = s.replaceAll('..', '_');
   s = s.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
   if (s === '' || /^_+$/.test(s)) return 'unknown';
-  return s.length > 64 ? s.slice(0, 64) : s;
+  return s.length > 128 ? s.slice(0, 128) : s;
 };
 
 /** 技能名合法性：禁 .. / \ 与 . / _ 开头、控制字符，≤ 128（AF isValidSkillName）。 */
@@ -43,9 +43,9 @@ export function isDeletableSkillName(name) {
   return !hasControlChar(name) && !/[\\/]/.test(String(name));
 }
 
-/** 用户标识合法性：sanitize 幂等、禁穿越与控制字符、≤ 64（AF isValidUserId）。 */
+/** 用户标识合法性：sanitize 幂等、禁穿越与控制字符、≤ 128（AF isValidUserId）。 */
 export function isValidUserId(userId) {
-  if (userId == null || isJavaBlank(userId) || String(userId).length > 64 || hasControlChar(userId)) return false;
+  if (userId == null || isJavaBlank(userId) || String(userId).length > 128 || hasControlChar(userId)) return false;
   const text = String(userId);
   if (text.includes('..') || text.includes('/') || text.includes('\\') || text.startsWith('.')) return false;
   return text === pathSafe(text);

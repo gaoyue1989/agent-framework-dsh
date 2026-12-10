@@ -35,7 +35,7 @@ import { managedRouteFromConfig } from '@oaf/oaf-llm';
 import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
 import { createSandboxTools, OPEN_SANDBOX_IMAGE_DEFAULT, resolveInSandboxWorkspace } from '@oaf/oaf-tools/sandbox-tools';
 import { createSandbox, deleteSandbox, renewExpiration, pingAlive, uploadFile, downloadFile, fileInfo, execCommand } from '@oaf/oaf-tools/opensandbox-client';
-import { readFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
+import { accessSync, constants, readFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { externalBase, externalUrlAllowlisted, forwardedPrefix, safeLocationPrefix } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
@@ -52,7 +52,8 @@ import { headerUserId, pathSessionId, readBody, readJson, requesterOf, requestPa
 import { SseWriter, controlFrames } from './sse.js';
 import { createTurnSerializer, resultStartFrame, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames } from './frames.js';
 import { parseStageContent } from '@oaf/oaf-contract/stage-progress';
-import { DEFAULT_HISTORY_LIMIT, TOOL_OUTPUT_MAX_CHARS, UPLOAD_SECTION_MARKER, maskSensitiveText, mergeHistory, pendingConfirmView, stateOnlyView } from './history-view.js';
+import { DEFAULT_HISTORY_LIMIT, TOOL_OUTPUT_MAX_CHARS, UPLOAD_SECTION_MARKER, maskSensitiveText, maskSensitiveTextBounded, mergeHistory, pendingConfirmView, stateOnlyView } from './history-view.js';
+import { parseMultipartFiles, processSkillBatchUpload, resolveTurnSystemPrompt, skillTempRootDir } from './skill-batch.js';
 import { METADATA_CONFIRM_REQUEST_REPLY_ID, archiveRecords, directClosingNode, historyNodes } from './history-nodes.js';
 import { SessionMessageStore } from './session-archive.js';
 import { SessionCleanupService } from './session-cleanup.js';
@@ -403,6 +404,13 @@ const MIGRATIONS = [
          updated_at_ms BIGINT NOT NULL,
          KEY idx_status_updated (status, updated_at_ms)
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
+  {
+    version: 17,
+    name: 'oaf-server-confirm-system-prompt-v17',
+    sql: [
+      'ALTER TABLE confirm_context ADD COLUMN system_prompt MEDIUMTEXT NULL',
     ],
   },
 ];
@@ -1172,6 +1180,8 @@ class OafServerService extends Service {
       historyArchiveEnabled: !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_HISTORY_ARCHIVE_ENABLED ?? 'true').trim().toLowerCase()),
       // AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS：history 里单个工具结果保留的最大字符数（<= 0 不截断）
       historyToolOutputMaxChars: Number(process.env.AGENT_HISTORY_TOOL_OUTPUT_MAX_CHARS ?? 8000),
+      // AGENT_TURN_SYSTEM_PROMPT_ENABLED：每轮动态 systemPrompt 开关（默认 false，AF 同名 env）
+      turnSystemPromptEnabled: ['true', '1', 'yes', 'on'].includes(String(process.env.AGENT_TURN_SYSTEM_PROMPT_ENABLED ?? 'false').trim().toLowerCase()),
     };
   }
 
@@ -1423,6 +1433,7 @@ class OafServerService extends Service {
         /** 本轮会话级白名单（AF：随本条用户消息的 metadata，仅本轮生效）；null = 未传（全部可见） */
         turnWhitelist: null,
         turnSkills: null,
+        turnSystemPrompt: null,
         /** 会话上下文条目（每轮起始读出，注入系统提示词；CX 组） */
         contextEntries: [],
         /** 本轮模型调用序号（llm-calls 的 call-<ts>-<idx>） */
@@ -2099,6 +2110,7 @@ class OafServerService extends Service {
       contextEntries: rt.contextEntries,
       stageEnabled: tools.length > 0 && this.stageProgressEnabled(),
       uiContextText: rt.uiContextText ?? '',
+      turnSystemPrompt: rt.turnSystemPrompt ?? '',
     });
   }
 
@@ -2149,10 +2161,11 @@ class OafServerService extends Service {
   }
 
   /** 每轮起始准备：会话级白名单收敛 + 上下文条目读出（系统提示词在每次模型请求时按此装配）。 */
-  async prepareTurnContext(rt, { tools = null, skills = null } = {}) {
+  async prepareTurnContext(rt, { tools = null, skills = null, systemPrompt = null } = {}) {
     const loader = this.ctx.oafLoader;
     const business = this.registryToolNames().filter(isBusinessTool);
     rt.turnWhitelist = resolveToolWhitelist(tools, business);
+    rt.turnSystemPrompt = systemPrompt ?? null;
     const all = (loader?.skills ?? []).filter((skill) => skill?.enabled !== false);
     if (skills == null) {
       rt.turnSkills = all;
@@ -2463,7 +2476,7 @@ class OafServerService extends Service {
     const turnId = rt.turnId;
     await this.emitFrames(rt, [{ type: 'error', id: newEventId(), session_id: sessionId, error: message, replyId: turnId, turnId }]);
     // 失败留痕（AF ChatStreamController.recordTurnError）：刷新后 history 可见「本次执行失败：…」，不再只剩孤儿提问
-    await this.archive.archiveTurnError(sessionId, turnId, `⚠️ 本次执行失败：${maskSensitiveText(message).slice(0, 500)}`);
+    await this.archive.archiveTurnError(sessionId, turnId, `⚠️ 本次执行失败：${maskSensitiveTextBounded(message, 500)}`);
     await this.endTurn(rt);
   }
 
@@ -2633,7 +2646,7 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, preset = null, forwardHeaders = {}, runId = null, aguiCodec = null }) {
+  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, systemPrompt = null, preset = null, forwardHeaders = {}, runId = null, aguiCodec = null }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.sandboxSessionId = sandboxSessionId ?? sessionId;
@@ -2705,7 +2718,7 @@ class OafServerService extends Service {
       // beginTurn：seq 计数器从流顶端播种（必须在拿到租约之后）
       await this.eventStore.seedSeq(sessionId);
       rt.workspace = await this.workspaceFor(sessionId);
-      await this.prepareTurnContext(rt, { tools, skills });
+      await this.prepareTurnContext(rt, { tools, skills, systemPrompt });
       rt.presetAnswer = preset ? String(preset.answer) : null;
       const agent = await this.attachAgent(rt);
       // 用户消息的 content 块（AF UploadWorkspaceInjector.buildContentBlocks）：
@@ -2927,11 +2940,11 @@ class OafServerService extends Service {
         const input = this.toolInputOf(rt, callId);
         // content = 模型给出的原始参数串（AF ConfirmContext 同存 input 与 content：确认卡回填用原文）
         const content = rt.turnState?.toolArgs?.get(callId) ?? '';
-        // confirm_context 落库（AF CAS：session 唯一挂起行）
+        // confirm_context 落库（AF CAS：session 唯一挂起行；同步快照本轮动态 system_prompt 供 HITL 恢复继承）
         await this.pool.query(
-          `INSERT INTO confirm_context (session_id, tool_calls_json, reply_id)
-           VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE tool_calls_json = VALUES(tool_calls_json), reply_id = VALUES(reply_id), consumed = 0, decision = ''`,
-          [sessionId, JSON.stringify([{ tool_call_id: callId, name: toolName, input, content }]), replyId],
+          `INSERT INTO confirm_context (session_id, tool_calls_json, reply_id, system_prompt)
+           VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE tool_calls_json = VALUES(tool_calls_json), reply_id = VALUES(reply_id), system_prompt = VALUES(system_prompt), consumed = 0, decision = ''`,
+          [sessionId, JSON.stringify([{ tool_call_id: callId, name: toolName, input, content }]), replyId, rt.turnSystemPrompt ?? null],
         ).catch(() => {});
         // 恢复段兜底摘要登记 + ASKING 态先置位（subscribe/状态面在此窗口可见挂起）
         rt.turnState.resumeSummaries.add(callId);
@@ -3042,7 +3055,7 @@ class OafServerService extends Service {
   /** confirm_context 消费（CAS）：返回 {ok, row} 或 {error, status}。 */
   async consumeConfirm(sessionId, results) {
     const [rows] = await this.pool.query(
-      'SELECT session_id, tool_calls_json, reply_id, consumed FROM confirm_context WHERE session_id = ?',
+      'SELECT session_id, tool_calls_json, reply_id, system_prompt, consumed FROM confirm_context WHERE session_id = ?',
       [sessionId],
     );
     const row = rows[0];
@@ -3063,6 +3076,8 @@ class OafServerService extends Service {
       [decision, sessionId],
     );
     if (upd.affectedRows === 0) return { error: 'confirm_already_consumed', status: 409 };
+    const rt = this.runtimeOf(sessionId);
+    if (row.system_prompt != null) rt.turnSystemPrompt = row.system_prompt;
     return { ok: true, row, decision };
   }
 
@@ -3562,6 +3577,37 @@ class OafServerService extends Service {
       // PUT /skills/{name}/toggle —— 包内开关翻转
       if (segments.length === 2 && segments[1] === 'toggle' && method === 'PUT') {
         return json(200, { name: segments[0], enabled: await this.skillStateStore.toggle(segments[0]) });
+      }
+      // POST /skills/batch —— 批量上传 Skill zip（AF SkillManageController.uploadBatch）
+      if (segments.length === 1 && segments[0] === 'batch' && method === 'POST') {
+        const configDir = this.ctx.oafLoader?.config?.configDir;
+        const skillsDir = configDir ? path.join(configDir, 'skills') : null;
+        let readOnly = !skillsDir;
+        if (skillsDir) {
+          let probe = skillsDir;
+          while (probe && !existsSync(probe)) {
+            const parent = path.dirname(probe);
+            if (parent === probe) break;
+            probe = parent;
+          }
+          try {
+            accessSync(probe, constants.W_OK);
+          } catch {
+            readOnly = true;
+          }
+        }
+        const body = await this.readBody(req);
+        const files = parseMultipartFiles(req.headers['content-type'], body, 'files');
+        const result = processSkillBatchUpload(files ?? [], {
+          skillsDir,
+          readOnly,
+          tmpRoot: skillTempRootDir(process.env.AGENT_WORKSPACE_DIR),
+        });
+        if (!result.ok) return json(result.status, { error: result.error, message: result.message });
+        if (typeof this.ctx.oafLoader?.reload === 'function') {
+          await this.ctx.oafLoader.reload().catch(() => {});
+        }
+        return json(200, { names: result.names, count: result.count, revision: result.revision });
       }
       // /skills/users 端点组（AF UserSkillController；身份取 X-User-Id 头）
       if (segments[0] === 'users') {
@@ -4279,6 +4325,15 @@ class OafServerService extends Service {
     if (isJavaBlank(text) && fileIds.length === 0) {
       return this.chatError(res, sessionId, 'message or fileIds is required');
     }
+    // 每轮动态 systemPrompt（AF ChatStreamController + TurnSystemPromptMiddleware）
+    const spVerdict = resolveTurnSystemPrompt(body.systemPrompt, { enabled: this.config.turnSystemPromptEnabled });
+    if (spVerdict.ignored) {
+      console.warn(`[chat] ignoring body.systemPrompt because AGENT_TURN_SYSTEM_PROMPT_ENABLED=false (sid=${sessionId})`);
+    }
+    if (!spVerdict.ok) {
+      return this.chatError(res, sessionId, spVerdict.error);
+    }
+    const effectiveSystemPrompt = presetTurn ? null : spVerdict.value;
     // /Skill 引用注入（AF SkillInjectionService.injectSkillReferences：白名单 = 本轮 skills）
     if (!presetTurn) {
       try {
@@ -4364,6 +4419,7 @@ class OafServerService extends Service {
       sandboxPrechecked: !presetTurn && this.sandboxWorld != null,
       tools: body.tools ?? null,
       skills: body.skills ?? null,
+      systemPrompt: effectiveSystemPrompt,
       preset: presetTurn,
       forwardHeaders: captureChatHeaders(req.headers, this.ctx.oafLoader?.forwardHeaderNames?.() ?? new Set()),
     });

@@ -25,7 +25,7 @@ function storeOf({ users = [], owners = {} } = {}) {
   };
 }
 
-test('PathSafe.sanitize：null/blank → unknown；非法字符与 .. → 下划线；trim、折叠空白、截断 64', () => {
+test('PathSafe.sanitize：null/blank → unknown；非法字符与 .. → 下划线；trim、折叠空白、截断 128', () => {
   assert.equal(pathSafe(null), 'unknown');
   assert.equal(pathSafe(undefined), 'unknown');
   assert.equal(pathSafe(''), 'unknown');
@@ -39,7 +39,7 @@ test('PathSafe.sanitize：null/blank → unknown；非法字符与 .. → 下划
   assert.equal(pathSafe('\u0001'), 'unknown', '全部被清理后 → unknown');
   assert.equal(pathSafe('___'), 'unknown');
   assert.equal(pathSafe('x\u007f'), 'x_', '控制字符 DEL → 下划线');
-  assert.equal(pathSafe('x'.repeat(65)).length, 64, '超 64 字符截断');
+  assert.equal(pathSafe('x'.repeat(129)).length, 128, '超 128 字符截断');
   assert.equal(pathSafe('e2e_run-1_case'), 'e2e_run-1_case', 'e2e 的下划线形态不变形');
 });
 

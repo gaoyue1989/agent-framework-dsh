@@ -25,7 +25,7 @@ export const isJavaBlank = s => s == null || JAVA_BLANK.test(s);
 
 /**
  * 把字符串安全化为路径段（AF PathSafe.sanitize）：
- * null/blank → "unknown"；非法字符与 `..` → 下划线；trim、折叠空白；清空后 → "unknown"；超 64 截断。
+ * null/blank → "unknown"；非法字符与 `..` → 下划线；trim、折叠空白；清空后 → "unknown"；超 128 截断。
  */
 export function pathSafe(key) {
   if (key == null || JAVA_BLANK.test(String(key))) return 'unknown';
@@ -34,7 +34,7 @@ export function pathSafe(key) {
   s = s.replace(JAVA_TRIM_LEAD, '').replace(JAVA_TRIM_TRAIL, '');
   s = s.replace(JAVA_WS, ' ');
   if (s === '' || /^_+$/.test(s)) return 'unknown';
-  return s.length > 64 ? s.slice(0, 64) : s;
+  return s.length > 128 ? s.slice(0, 128) : s;
 }
 
 /** 请求者身份归一：头缺失/空白 → 匿名；占位值同样归匿名（AF SessionAccessGuard.normalizeRequester）。 */
@@ -47,12 +47,21 @@ export function normalizeRequester(headerUserId) {
 const lower = s => String(s).toLowerCase();
 
 function isUserIdentityLowerCase(lowered) {
-  return /^u-\d+$/.test(lowered) || lowered === ANONYMOUS_USER;
+  return /^u-\d+(__[a-z0-9][a-z0-9_-]{0,63})?$/.test(lowered) || lowered === ANONYMOUS_USER;
 }
 
-/** 用户身份键：网关注入的 `u-{uid}` 或匿名 `debug-user`（大小写不敏感）。 */
+/** 用户身份键：网关注入的 `u-{uid}` / 复合伙伴身份 `u-{uid}__{buddyKey}` 或匿名 `debug-user`（大小写不敏感）。 */
 export function isUserIdentity(value) {
   return value != null && isUserIdentityLowerCase(lower(value));
+}
+
+/** 复合伙伴身份提取基础 userId（`u-42__ui-designer` → `u-42`；其余原样返回；AF SessionKeyNamespace.baseUserId）。 */
+export function baseUserId(value) {
+  if (value == null) return null;
+  const text = String(value);
+  const idx = text.indexOf('__');
+  if (idx <= 0 || !isUserIdentity(text)) return text;
+  return text.slice(0, idx);
 }
 
 /** Channel 链路网关派生的会话键：`gw-` + 12 位 hex。 */
