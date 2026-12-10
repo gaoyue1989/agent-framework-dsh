@@ -23,6 +23,12 @@ for conf in "$RUNTIME"/nginx-*.host.conf; do
   [ -f "$conf" ] || continue
   nginx -s stop -c "$conf" >/dev/null 2>&1 || true
 done
+for pf in "$RUNTIME"/nginx-*.pid; do
+  [ -f "$pf" ] || continue
+  pid=$(cat "$pf" 2>/dev/null || true)
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  rm -f "$pf"
+done
 sleep 1
 echo "[env-down] 清理完成"
 exit 0

@@ -212,8 +212,20 @@ case "$E2E_GROUP" in
     sed "s|__UPSTREAM__|host.docker.internal:$E2E_BASE_PORT|g" \
       "$ROOT/fixtures/nginx-router.conf.template" > "$NGINX_CONF"
     docker rm -f e2e-router >/dev/null 2>&1 || true
-    docker run -d --name e2e-router -p "$ROUTER_PORT:80" --add-host=host.docker.internal:host-gateway \
-      -v "$NGINX_CONF:/etc/nginx/nginx.conf:ro" "${E2E_NGINX_ROUTER_IMAGE:-nginx:1.27.1-alpine}" > /dev/null
+    # [dsh-overlay] 镜像不可拉取的环境回退本机原生 nginx（upstream 指向 127.0.0.1，listen 换端口，
+    # 独立 pid/log 路径）；docker 成功时行为与上游一致
+    if ! docker run -d --name e2e-router -p "$ROUTER_PORT:80" --add-host=host.docker.internal:host-gateway \
+      -v "$NGINX_CONF:/etc/nginx/nginx.conf:ro" "${E2E_NGINX_ROUTER_IMAGE:-nginx:1.27.1-alpine}" > /dev/null 2>&1; then
+      HOST_CONF="$RUNTIME/nginx-router.host.conf"
+      {
+        echo "pid $RUNTIME/nginx-router.pid;"
+        echo "error_log $LOGS/nginx-router-error.log warn;"
+        sed "s|host.docker.internal|127.0.0.1|g; s|listen 80;|listen $ROUTER_PORT;|; s|access_log /dev/stdout;|access_log $LOGS/nginx-router-access.log;|" "$NGINX_CONF"
+      } > "$HOST_CONF"
+      echo "$HOST_CONF" > "$RUNTIME/nginx-router.host.path"
+      nginx -t -c "$HOST_CONF" >/dev/null 2>&1 || { echo "[env-up] 原生 nginx 配置校验失败（$HOST_CONF）"; exit 1; }
+      nginx -c "$HOST_CONF"
+    fi
     "$ROOT/scripts/wait-ready.sh" "http://127.0.0.1:${ROUTER_PORT}/agent/e2e-x/health" 30 router
     ;;
   multi)

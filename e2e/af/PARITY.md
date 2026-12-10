@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:49:13.779Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:59:08.728Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 185　❌ 23　🚫 3　⏭️ 6　⬜ 8**
+**合计 225 例：✅ 193　❌ 23　🚫 3　⏭️ 6　⬜ 0**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**185 / 216 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**193 / 216 通过**
 
 ## api-agui（✅ 6 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 6）
 
@@ -184,18 +184,18 @@
 | RL2 | RL2 auto 识别仅 MCP 文件变化并保持 agent 引用 | ✅ |  |
 | RL3 | RL3 auto 整包重建更新卡片与系统提示，非法配置保持旧版本 | ✅ |  |
 
-## api-router（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 8，共 8）
+## api-router（✅ 8 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 8）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| RT1 | RT1 前缀路由主链路（rewrite 剥前缀） | ⬜ |  |
-| RT2 | RT2 agent-card url 经 router 填充外部基址（X-Forwarded-Prefix 端到端） | ⬜ |  |
-| RT3 | RT3 chat SSE 经 router：file_ready.download_url 带前缀 + 经 router 下载走通 | ⬜ |  |
-| RT4 | RT4 Debug Console：尾斜杠 302 带前缀 + 静态资源经前缀可达 | ⬜ |  |
-| RT5 | RT5 SSE 断线续传经前缀（durable 回放） | ⬜ |  |
-| RT6 | RT6 负向语义：/ 前缀外 404 / 大小写敏感 | ⬜ |  |
-| RT7 | RT7 上传经前缀（client_max_body_size 不阻拦常规上传） | ⬜ |  |
-| RT8 | RT8 endpoints 广告带前缀 + base_url（经真实 router 而非头注入） | ⬜ |  |
+| RT1 | RT1 前缀路由主链路（rewrite 剥前缀） | ✅ |  |
+| RT2 | RT2 agent-card url 经 router 填充外部基址（X-Forwarded-Prefix 端到端） | ✅ |  |
+| RT3 | RT3 chat SSE 经 router：file_ready.download_url 带前缀 + 经 router 下载走通 | ✅ |  |
+| RT4 | RT4 Debug Console：尾斜杠 302 带前缀 + 静态资源经前缀可达 | ✅ |  |
+| RT5 | RT5 SSE 断线续传经前缀（durable 回放） | ✅ |  |
+| RT6 | RT6 负向语义：/ 前缀外 404 / 大小写敏感 | ✅ |  |
+| RT7 | RT7 上传经前缀（client_max_body_size 不阻拦常规上传） | ✅ |  |
+| RT8 | RT8 endpoints 广告带前缀 + base_url（经真实 router 而非头注入） | ✅ |  |
 
 ## api-sandbox（✅ 28 / ❌ 0 / 🚫 0 / ⏭️ 1 / ⬜ 0，共 29）
 

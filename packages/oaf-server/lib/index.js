@@ -18,6 +18,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Service } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { admitEncodedImages } from '@deepseek-ai/dsh-attachment';
@@ -35,9 +36,8 @@ import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
 import { createSandboxTools, OPEN_SANDBOX_IMAGE_DEFAULT, resolveInSandboxWorkspace } from '@oaf/oaf-tools/sandbox-tools';
 import { createSandbox, deleteSandbox, renewExpiration, pingAlive, uploadFile, downloadFile, fileInfo, execCommand } from '@oaf/oaf-tools/opensandbox-client';
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { externalUrlAllowlisted } from '@oaf/oaf-contract/external-url';
+import { externalBase, externalUrlAllowlisted, forwardedPrefix, safeLocationPrefix } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
-import { externalBase, forwardedPrefix } from '@oaf/oaf-contract/external-url';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
 import { buildSystemPrompt, loggedSystemText, mcpServersSection, presetLoggedSystemText } from './af-prompt.js';
 import { AF_SAMPLING, isBusinessTool, projectRequest, resolveToolWhitelist, simpleMessages, visibleToolSchemas } from './model-wire.js';
@@ -566,6 +566,25 @@ function fileFlagEnabled(name) {
 }
 /** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
 const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export', 'user-skills']);
+/** Debug Console 静态资源根目录（AF classpath:/static/debug/）。 */
+const DEBUG_STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static/debug');
+const DEBUG_STATIC_MIME = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.js', 'application/javascript; charset=utf-8'],
+  ['.mjs', 'application/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.ico', 'image/x-icon'],
+  ['.woff', 'font/woff'],
+  ['.woff2', 'font/woff2'],
+  ['.ttf', 'font/ttf'],
+  ['.txt', 'text/plain; charset=utf-8'],
+]);
 /**
  * 会话消息轨的行键：对话链路的槽位键 `{会话 id}:{会话内部 id}`（AF Channel 形态 `{peer}:{gw-key}`，
  * 与 agent_state 的槽位键同值）；读取 / 删除走 5 形谓词，按会话 id 的任一分量都能命中。
@@ -3271,6 +3290,11 @@ class OafServerService extends Service {
     // /threads/{sid}/** 与 /threads 列表
     register({ kind: 'prefix', path: '/threads', handler: (req, res) => this.handleThreads(req, res) });
 
+    // Debug Console 入口与静态资源（AF DebugController + classpath:/static/debug/）
+    // /debug/monitor、/debug/user-skills、/debug/sandbox-* 均比 /debug 更具体，优先命中
+    register({ kind: 'exact', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleDebugRedirect(req, res) });
+    register({ kind: 'prefix', path: '/debug', methods: ['GET'], handler: (req, res) => this.handleDebugStatic(req, res) });
+
     // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
     register({ kind: 'exact', path: '/debug/user-skills', methods: ['GET'], handler: (req, res) => this.handleDebugMonitor(req, res) });
@@ -3584,6 +3608,53 @@ class OafServerService extends Service {
     } catch (err) {
       return sendHttpError(res, err);
     }
+  }
+
+  // ── Debug Console 入口与静态资源（AF DebugController + classpath:/static/debug/）──
+
+  /** GET /debug（无尾斜杠）→ 302 到带外部前缀的 /debug/；前缀经 safeLocationPrefix 校验防开放重定向。 */
+  handleDebugRedirect(req, res) {
+    const prefix = safeLocationPrefix(req.headers);
+    const location = prefix ? `${prefix}/debug/` : '/debug/';
+    res.writeHead(302, { Location: location });
+    res.end();
+  }
+
+  /** GET /debug/ 与 /debug/*：托管 static/debug/ 静态资源，拒绝路径穿越与目录列举。 */
+  handleDebugStatic(req, res) {
+    const pathname = requestPath(req);
+    const rawRel = pathname === '/debug/' ? 'index.html'
+      : (pathname.startsWith('/debug/') ? pathname.slice('/debug/'.length) : '');
+    if (!rawRel) return sendNotFound(res, pathname);
+    let rel;
+    try {
+      rel = decodeURIComponent(rawRel);
+    } catch {
+      return sendNotFound(res, pathname);
+    }
+    if (!rel || rel.startsWith('/') || rel.includes('\\') || rel.includes('\0')
+      || rel.split('/').some((seg) => seg === '..')) {
+      return sendNotFound(res, pathname);
+    }
+    const target = path.resolve(DEBUG_STATIC_ROOT, rel);
+    if (target !== DEBUG_STATIC_ROOT && !target.startsWith(`${DEBUG_STATIC_ROOT}${path.sep}`)) {
+      return sendNotFound(res, pathname);
+    }
+    let st;
+    try {
+      st = statSync(target);
+    } catch {
+      return sendNotFound(res, pathname);
+    }
+    if (!st.isFile()) return sendNotFound(res, pathname);
+    const body = readFileSync(target);
+    const ext = path.extname(target).toLowerCase();
+    const contentType = DEBUG_STATIC_MIME.get(ext) ?? 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': body.length,
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
   }
 
   // ── 运营监控（AF DebugApiController：GET /debug/monitor/*）──
