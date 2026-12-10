@@ -9,13 +9,19 @@
 #         -v /path/to/oaf-package:/config:ro \
 #         agent-framework-dsh:m0
 
-FROM node:22-slim AS build
+ARG BASE_IMAGE=node:22-slim
+
+FROM ${BASE_IMAGE} AS build
 WORKDIR /app
-RUN corepack enable
+RUN rm -rf /app/* /app/.dsh-home && corepack enable
+ARG NPM_REGISTRY=
+ENV npm_config_registry=${NPM_REGISTRY}
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
 # 全部 workspace 包的 package.json 先行复制（依赖图完整后再 install，保层缓存；
 # 注意 docker COPY glob 不保留子目录结构，必须逐包显式列出）
 COPY packages/oaf-common/package.json packages/oaf-common/
+COPY packages/oaf-contract/package.json packages/oaf-contract/
+COPY packages/oaf-llm/package.json packages/oaf-llm/
 COPY packages/oaf-server/package.json packages/oaf-server/
 COPY packages/oaf-mysql-persistence/package.json packages/oaf-mysql-persistence/
 COPY packages/oaf-loader/package.json packages/oaf-loader/
@@ -26,9 +32,10 @@ COPY packages/ packages/
 COPY profiles/ profiles/
 COPY scripts/ scripts/
 
-FROM node:22-slim
+FROM ${BASE_IMAGE}
 WORKDIR /app
 ENV NODE_ENV=production DSH_HOME=/app/.dsh-home
+RUN rm -rf /app/* /app/.dsh-home
 COPY --from=build /app/ /app/
 # profiles 必须是软链本身（先 mkdir 成目录会让链接嵌套失效——boot.mjs 亦有自愈，镜像内直接做对）
 RUN mkdir -p /app/.dsh-home /config /workspace && ln -s /app/profiles /app/.dsh-home/profiles
