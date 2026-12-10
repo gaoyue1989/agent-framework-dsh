@@ -8,6 +8,7 @@
  *
  * @module @oaf/oaf-common
  */
+import { createHash } from 'node:crypto';
 import mysql from 'mysql2/promise';
 
 /** 解析 AF 契约的 CHECKPOINT_JDBC_URL；非法输入抛错（fail-fast，不吞）。 */
@@ -87,36 +88,57 @@ export async function withTxn(pool, fn) {
  */
 export async function migrate(pool, migrations, tableName = 'oaf_schema_version') {
   const table = `\`${tableName}\``;
-  await pool.query(
-    `CREATE TABLE IF NOT EXISTS ${table} (
-       version INT NOT NULL PRIMARY KEY,
-       name VARCHAR(255) NOT NULL,
-       applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
-     ) ENGINE=InnoDB`,
-  );
-  const [rows] = await pool.query(`SELECT version, name FROM ${table} ORDER BY version`);
-  const applied = new Map(rows.map((r) => [r.version, r.name]));
-  let expect = 1;
-  for (const mig of migrations) {
-    if (mig.version !== expect) {
-      throw new Error(`oaf-common: 迁移版本必须连续递增，期望 ${expect}，得到 ${mig.version}`);
+  // 多副本并发启动（如 K8s Deployment replicas>=2）会同时执行 DDL 迁移；MySQL DDL 隐式提交
+  // 无法靠事务互斥，必须用连接级 GET_LOCK 串行化，避免第二副本命中 Duplicate column/entry。
+  const lockConn = await pool.getConnection();
+  let lockName = null;
+  try {
+    const [[dbRow]] = await lockConn.query('SELECT DATABASE() AS db');
+    const hash = createHash('sha256')
+      .update(`${dbRow?.db ?? ''}:${tableName}`)
+      .digest('hex')
+      .slice(0, 40);
+    lockName = `oaf_mig_${hash}`;
+    const [[lockRow]] = await lockConn.query('SELECT GET_LOCK(?, 60) AS ok', [lockName]);
+    if (Number(lockRow?.ok) !== 1) {
+      throw new Error(`oaf-common: 获取迁移锁超时 (${lockName})`);
     }
-    expect += 1;
-    if (applied.has(mig.version)) {
-      if (applied.get(mig.version) !== mig.name) {
-        throw new Error(
-          `oaf-common: 已合并迁移 ${tableName} V${mig.version} 内容不可改（记录名 ${applied.get(mig.version)} ≠ ${mig.name}）`,
-        );
+    await pool.query(
+      `CREATE TABLE IF NOT EXISTS ${table} (
+         version INT NOT NULL PRIMARY KEY,
+         name VARCHAR(255) NOT NULL,
+         applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+       ) ENGINE=InnoDB`,
+    );
+    const [rows] = await pool.query(`SELECT version, name FROM ${table} ORDER BY version`);
+    const applied = new Map(rows.map((r) => [r.version, r.name]));
+    let expect = 1;
+    for (const mig of migrations) {
+      if (mig.version !== expect) {
+        throw new Error(`oaf-common: 迁移版本必须连续递增，期望 ${expect}，得到 ${mig.version}`);
       }
-      continue;
+      expect += 1;
+      if (applied.has(mig.version)) {
+        if (applied.get(mig.version) !== mig.name) {
+          throw new Error(
+            `oaf-common: 已合并迁移 ${tableName} V${mig.version} 内容不可改（记录名 ${applied.get(mig.version)} ≠ ${mig.name}）`,
+          );
+        }
+        continue;
+      }
+      const stmts = Array.isArray(mig.sql) ? mig.sql : [mig.sql];
+      await withTxn(pool, async (conn) => {
+        for (const sql of stmts) await conn.query(sql);
+        await conn.query(`INSERT INTO ${table} (version, name) VALUES (?, ?)`, [
+          mig.version,
+          mig.name,
+        ]);
+      });
     }
-    const stmts = Array.isArray(mig.sql) ? mig.sql : [mig.sql];
-    await withTxn(pool, async (conn) => {
-      for (const sql of stmts) await conn.query(sql);
-      await conn.query(`INSERT INTO ${table} (version, name) VALUES (?, ?)`, [
-        mig.version,
-        mig.name,
-      ]);
-    });
+  } finally {
+    if (lockName) {
+      try { await lockConn.query('SELECT RELEASE_LOCK(?)', [lockName]); } catch { /* ignore */ }
+    }
+    lockConn.release();
   }
 }
