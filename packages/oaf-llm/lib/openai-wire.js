@@ -359,10 +359,45 @@ export class OpenAiChunkAssembler {
   }
 }
 
+function normalizeToolArgs(raw) {
+  const s = String(raw ?? '');
+  if (s === '') return s;
+  try {
+    JSON.parse(s);
+    return s;
+  } catch {
+    // 兼容重复/累积型 tool_call arguments 分片（与 Jackson 忽略尾随 token 的默认行为对齐）
+    if (!s.trimStart().startsWith('{')) return s;
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    const start = s.indexOf('{');
+    for (let i = start; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const candidate = s.slice(start, i + 1);
+          try { JSON.parse(candidate); return candidate; } catch { return s; }
+        }
+      }
+    }
+    return s;
+  }
+}
+
 function blockOf(block) {
   if (block.kind === 'reasoning') return { type: 'reasoning', text: block.text };
   if (block.kind === 'text') return { type: 'text', text: block.text };
-  return { type: 'tool-call', id: block.id, name: block.name, arguments: block.args };
+  return { type: 'tool-call', id: block.id, name: block.name, arguments: normalizeToolArgs(block.args) };
 }
 
 /**

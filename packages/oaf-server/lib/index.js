@@ -73,6 +73,30 @@ import {
   isAguiEnabled, resolveForwardedList, resolveForwardedString, runErrorFrame,
   runFinishedFrame, runStartedFrame, translateResumes,
 } from './agui.js';
+import {
+  PROTOCOL_TOKEN_HEADER,
+  ProtocolEventBus,
+  ProtocolTaskStore,
+  agentProtocolStatus as buildAgentProtocolStatus,
+  createAgentSpawnTool,
+  extractRemoteSubagents,
+  parseRemoteHeaders,
+  readProtocolConfig,
+  validateProtocolConfig,
+  verifyProtocolToken,
+} from './agent-protocol.js';
+import {
+  A2A_JOB_TOKEN_HEADER,
+  A2aJobRedisStore,
+  A2aJobService,
+  KEY_PATTERN as A2A_JOB_KEY_PATTERN,
+  JobConflictException,
+  JobInvalidException,
+  JobUnavailableException,
+  SendRejectedException,
+  readA2aJobConfig,
+  validateA2aJobConfig,
+} from './a2a-job.js';
 
 export const name = 'oaf-server';
 /** 服务依赖：webserver（路由）+ agents（协议驱动）+ sessionPersistence（resume/history）+ oafLoader（包元数据）+ oafTools（内置工具）。 */
@@ -361,6 +385,23 @@ const MIGRATIONS = [
          UNIQUE KEY uk_sandbox (sandbox_id),
          KEY idx_user (user_key, expires_at),
          KEY idx_expiry (expires_at)
+       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    ],
+  },
+  {
+    version: 16,
+    name: 'oaf-server-protocol-task-v16',
+    sql: [
+      `CREATE TABLE IF NOT EXISTS protocol_task (
+         task_id VARCHAR(128) NOT NULL PRIMARY KEY,
+         status VARCHAR(32) NOT NULL,
+         input_text MEDIUMTEXT NOT NULL,
+         output_text MEDIUMTEXT NOT NULL,
+         error_text MEDIUMTEXT NULL,
+         metadata_json MEDIUMTEXT NOT NULL,
+         created_at_ms BIGINT NOT NULL,
+         updated_at_ms BIGINT NOT NULL,
+         KEY idx_status_updated (status, updated_at_ms)
        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
     ],
   },
@@ -1159,6 +1200,7 @@ class OafServerService extends Service {
       this.sandboxTimer.unref?.();
     }
     await this.initEventStore();
+    await this.initProtocolLayer();
     this.installListeners();
     this.installHitlBridge();
     this.installDirectReturn();
@@ -1263,6 +1305,42 @@ class OafServerService extends Service {
     this.redis = { conn };
     this.eventStore = new SessionEventStore({ eventLog, log: console });
     await eventLog.selfCheck();
+  }
+
+  /** Agent Protocol（/tasks*）与 A2A 幂等 Job（/a2a/jobs*）条件装配与启动 fail-fast。 */
+  async initProtocolLayer() {
+    this.protocolConfig = readProtocolConfig(process.env);
+    validateProtocolConfig(this.protocolConfig);
+    this.protocolTasks = new ProtocolTaskStore(this.pool);
+    const eventLog = this.eventStore?.eventLog;
+    this.protocolBus = new ProtocolEventBus({
+      conn: this.redis?.conn ?? null,
+      prefix: eventLog?.prefix ?? '',
+      clusterMode: Boolean(eventLog?.clusterMode),
+      mode: this.protocolConfig.eventBus,
+      log: console,
+    });
+
+    this.a2aJobConfig = readA2aJobConfig(process.env);
+    validateA2aJobConfig(this.a2aJobConfig);
+    if (this.a2aJobConfig.enabled) {
+      const jobStore = new A2aJobRedisStore({
+        conn: this.redis?.conn,
+        prefix: eventLog?.prefix ?? '',
+      });
+      const ok = await jobStore.ping().catch((err) => {
+        throw new Error(`AGENT_A2A_JOB_ENABLED=true 但 Redis 启动自检失败: ${err?.message ?? err}`);
+      });
+      if (!ok) throw new Error('AGENT_A2A_JOB_ENABLED=true 但 Redis PING 未返回 PONG');
+      this.a2aJobService = new A2aJobService({
+        store: jobStore,
+        config: this.a2aJobConfig,
+        serverPort: Number(process.env.SERVER_PORT) || 8100,
+        log: console,
+      });
+    } else {
+      this.a2aJobService = null;
+    }
   }
 
   trace(kind, sessionId, detail) {
@@ -1890,6 +1968,9 @@ class OafServerService extends Service {
     }
     // AF 里没注册的工具（app_only / ActiveMCP 关闭 / dsh 原生工具 / 裸名别名）：被模型点到时按未知工具回错
     if (this.hiddenToolNames().has(name)) return `Tool not found: ${name}`;
+    if (name === 'agent_spawn' && extractRemoteSubagents(this.ctx.oafLoader?.frontmatter).length > 0) {
+      return undefined;
+    }
     if (!name.startsWith('mcp__') && !AF_TOOL_SCHEMAS[name]) return `Tool not found: ${name}`;
     return undefined;
   }
@@ -2673,6 +2754,18 @@ class OafServerService extends Service {
       });
       rt.scopedToolDisposers.push(...sandboxTools.map((tool) => rt.agent.ctx.tools.register(tool)));
     }
+    // 远程子 agent 委派（AGENTS.md agents[].endpoint 非空时注册 agent_spawn）
+    const remoteSubagents = extractRemoteSubagents(this.ctx.oafLoader?.frontmatter);
+    if (remoteSubagents.length > 0) {
+      const spawnTool = createAgentSpawnTool({
+        subagents: remoteSubagents,
+        remoteHeaders: parseRemoteHeaders(this.protocolConfig?.remoteHeadersJson, console),
+        pollIntervalMs: (this.protocolConfig?.remotePollSeconds ?? 5) * 1000,
+        syncWait: this.protocolConfig?.remoteSpawnSyncWait ?? true,
+        syncWaitSeconds: this.protocolConfig?.remoteSpawnSyncWaitSeconds ?? 120,
+      });
+      rt.scopedToolDisposers.push(rt.agent.ctx.tools.register(spawnTool));
+    }
     return rt.agent;
   }
 
@@ -3241,6 +3334,18 @@ class OafServerService extends Service {
       register({ kind: 'prefix', path: '/agui/threads', methods: ['GET'], handler: (req, res) => this.handleAguiThreads(req, res) });
     }
 
+    // Agent Protocol 协议面（/tasks*，受 AGENT_PROTOCOL_ENABLED=true 门控；关闭不装配）
+    if (this.protocolConfig?.enabled) {
+      register({ kind: 'exact', path: '/tasks', methods: ['GET', 'POST'], handler: (req, res) => this.handleProtocolTasks(req, res) });
+      register({ kind: 'prefix', path: '/tasks', methods: ['GET', 'POST'], handler: (req, res) => this.handleProtocolTasks(req, res) });
+    }
+
+    // A2A 幂等 Job 面（/a2a/jobs*，受 AGENT_A2A_JOB_ENABLED=true 门控；关闭不装配）
+    if (this.a2aJobConfig?.enabled) {
+      register({ kind: 'exact', path: '/a2a/jobs', methods: ['POST'], handler: (req, res) => this.handleA2aJobs(req, res) });
+      register({ kind: 'prefix', path: '/a2a/jobs', methods: ['GET', 'POST'], handler: (req, res) => this.handleA2aJobs(req, res) });
+    }
+
     // 未匹配路径：AF NoResourceFoundException 的 404 信封
     this.ctx.effect(() => web.registerFallback((req, res) => {
       if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
@@ -3531,9 +3636,9 @@ class OafServerService extends Service {
 
   // ── 元数据（AF InfoController / HealthController / AgentCardController）──
 
-  /** Agent Protocol（远程子 agent 服务端）状态词表——/metadata 与 agent-card 同源；未装配的协议按关闭态透出。 */
+  /** Agent Protocol（远程子 agent 服务端）状态词表——/metadata 与 agent-card 同源。 */
   agentProtocolStatus() {
-    return { enabled: false, streaming: false, hitl: false, task_store: '' };
+    return buildAgentProtocolStatus(this.protocolConfig);
   }
 
   /** endpoints 广告词表：经代理访问（有外部前缀）时逐项加前缀，直连时保持根路径。 */
@@ -3614,7 +3719,7 @@ class OafServerService extends Service {
       mcp: this.mcpSummaries(),
       protocols: { a2a: '1.0.0', a2ui: 'v0.8', oaf: 'v0.8.0' },
       agent_protocol: this.agentProtocolStatus(),
-      a2a_job: { enabled: false },
+      a2a_job: this.a2aJobService ? this.a2aJobService.metadataStatus() : { enabled: false },
     };
     if (includeDetails) {
       body.tools = loader?.frontmatter?.tools ?? [];
@@ -4920,6 +5025,179 @@ class OafServerService extends Service {
       + `connect-src 'self'${(csp.connectDomains ?? []).map((d) => ` ${d}`).join('')}; font-src 'self' data:${(csp.resourceDomains ?? []).map((d) => ` ${d}`).join('')}; `
       + "base-uri 'none'; form-action 'none'";
     return { default: value };
+  }
+
+  // ── Agent Protocol（/tasks*）与 A2A 幂等 Job（/a2a/jobs*） ──
+
+  async handleProtocolTasks(req, res) {
+    const provided = req.headers[PROTOCOL_TOKEN_HEADER];
+    if (!verifyProtocolToken(typeof provided === 'string' ? provided : '', this.protocolConfig?.authToken ?? '')) {
+      return sendJson(res, 401, { error: 'unauthorized' });
+    }
+    const pathname = requestPath(req);
+    const sub = pathname.slice('/tasks'.length);
+
+    if (sub === '' || sub === '/') {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const tasks = await this.protocolTasks.list();
+        return sendJson(res, 200, { tasks });
+      }
+      if (req.method === 'POST') {
+        let body;
+        try {
+          body = await readJson(req);
+        } catch {
+          return sendJson(res, 400, { error: 'invalid request body' });
+        }
+        const rawInput = body?.input ?? body?.prompt ?? body?.message;
+        const inputText = typeof rawInput === 'string' ? rawInput.trim() : '';
+        if (!inputText) {
+          return sendJson(res, 400, { error: 'input is required' });
+        }
+        const taskId = randomUUID();
+        const metadata = body?.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+        await this.protocolTasks.create({
+          task_id: taskId,
+          status: 'running',
+          input: inputText,
+          output: '',
+          metadata,
+        });
+        await this.protocolBus.publish(taskId, { type: 'TASK_STARTED', status: 'running' });
+        void this.runProtocolTask(taskId, inputText, metadata);
+        return sendJson(res, 202, { task_id: taskId, id: taskId, status: 'running' });
+      }
+      return sendNotFound(res, pathname);
+    }
+
+    const parts = sub.replace(/^\/+/, '').split('/');
+    const taskId = decodeURIComponent(parts[0] ?? '');
+    if (!taskId) return sendNotFound(res, pathname);
+
+    if (parts.length === 1 && (req.method === 'GET' || req.method === 'HEAD')) {
+      const task = await this.protocolTasks.get(taskId);
+      if (!task) return sendJson(res, 200, { error: `task not found: ${taskId}` });
+      return sendJson(res, 200, task);
+    }
+
+    if (parts.length === 2 && parts[1] === 'events' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const url = new URL(req.url, 'http://x');
+      const fromSeqParam = url.searchParams.get('from_seq') ?? req.headers['last-event-id'] ?? '0';
+      const fromSeq = Math.max(0, Number(String(fromSeqParam).split('-')[0]) || 0);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      });
+      const ac = new AbortController();
+      req.on('close', () => ac.abort());
+      await this.protocolBus.replayAndTail(taskId, fromSeq, {
+        signal: ac.signal,
+        onEvent: (ev) => {
+          if (res.writableEnded) return;
+          res.write(`id: ${ev.seq}\nevent: ${ev.type ?? 'message'}\ndata: ${JSON.stringify(ev)}\n\n`);
+        },
+      });
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    if (parts.length === 2 && parts[1] === 'cancel' && req.method === 'POST') {
+      const task = await this.protocolTasks.get(taskId);
+      if (!task) return sendJson(res, 200, { error: `task not found: ${taskId}` });
+      const updated = await this.protocolTasks.update(taskId, { status: 'cancelled' });
+      await this.protocolBus.publish(taskId, { type: 'TASK_CANCELLED', status: 'cancelled' });
+      await this.protocolBus.complete(taskId);
+      return sendJson(res, 200, updated);
+    }
+
+    return sendNotFound(res, pathname);
+  }
+
+  async runProtocolTask(taskId, inputText, metadata = {}) {
+    const sessionId = `proto-${taskId}`;
+    const userId = typeof metadata?.user_id === 'string' && metadata.user_id.trim()
+      ? metadata.user_id.trim()
+      : 'protocol-user';
+    try {
+      const { ok, rt, error } = await this.startTurn({
+        sessionId,
+        sandboxSessionId: userId,
+        userId,
+        text: inputText,
+      });
+      if (!ok) {
+        const msg = String(error ?? 'failed to start protocol task');
+        await this.protocolTasks.update(taskId, { status: 'failed', error: msg });
+        await this.protocolBus.publish(taskId, { type: 'TASK_FAILED', status: 'failed', error: msg });
+        await this.protocolBus.complete(taskId);
+        return;
+      }
+      const deadline = Date.now() + 120_000;
+      while (rt.turnOpen && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const output = String(rt?.lastAssistantText ?? '');
+      if (output) {
+        await this.protocolBus.publish(taskId, { type: 'TEXT_DELTA', text: output });
+      }
+      await this.protocolTasks.update(taskId, { status: 'completed', output });
+      await this.protocolBus.publish(taskId, { type: 'TASK_COMPLETED', status: 'completed', output });
+      await this.protocolBus.complete(taskId);
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      await this.protocolTasks.update(taskId, { status: 'failed', error: msg }).catch(() => {});
+      await this.protocolBus.publish(taskId, { type: 'TASK_FAILED', status: 'failed', error: msg }).catch(() => {});
+      await this.protocolBus.complete(taskId).catch(() => {});
+    }
+  }
+
+  async handleA2aJobs(req, res) {
+    const provided = req.headers[A2A_JOB_TOKEN_HEADER];
+    if (!verifyProtocolToken(typeof provided === 'string' ? provided : '', this.a2aJobConfig?.authToken ?? '')) {
+      return sendJson(res, 401, { error: 'unauthorized' });
+    }
+    const pathname = requestPath(req);
+    const sub = pathname.slice('/a2a/jobs'.length);
+
+    if ((sub === '' || sub === '/') && req.method === 'POST') {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid request body' });
+      }
+      const headerKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+      const key = headerKey || (typeof body?.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '');
+      const text = typeof body?.text === 'string' ? body.text : null;
+      try {
+        const result = await this.a2aJobService.submit(key, text);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        if (err instanceof JobInvalidException) return sendJson(res, 400, { error: err.message });
+        if (err instanceof JobConflictException) return sendJson(res, 409, { error: err.message }, { 'Retry-After': '5' });
+        if (err instanceof SendRejectedException) return sendJson(res, 502, { error: err.message });
+        if (err instanceof JobUnavailableException) return sendJson(res, 503, { error: err.message }, { 'Retry-After': '5' });
+        return sendJson(res, 500, { error: String(err?.message ?? 'unknown') });
+      }
+    }
+
+    const key = decodeURIComponent(sub.replace(/^\/+/, ''));
+    if (key && !key.includes('/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!A2A_JOB_KEY_PATTERN.test(key)) {
+        return sendJson(res, 400, { error: 'Idempotency-Key must match [A-Za-z0-9._-]{1,128}' });
+      }
+      try {
+        const job = await this.a2aJobService.status(key);
+        if (!job) return sendJson(res, 404, { error: 'not_found' });
+        return sendJson(res, 200, job);
+      } catch (err) {
+        if (err instanceof JobUnavailableException) return sendJson(res, 503, { error: err.message }, { 'Retry-After': '5' });
+        return sendJson(res, 500, { error: String(err?.message ?? 'unknown') });
+      }
+    }
+
+    return sendNotFound(res, pathname);
   }
 
   /** A2A v1.0.0 JSON-RPC（C8）：message/send（阻塞）、message/stream（SSE）、tasks/get。

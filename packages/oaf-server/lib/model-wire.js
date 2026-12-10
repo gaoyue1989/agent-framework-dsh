@@ -103,7 +103,7 @@ export function visibleToolSchemas(schemas, { whitelist = null, hidden = new Set
     const business = isBusinessTool(name);
     if (business) {
       if (whitelist && !whitelist.has(name)) continue;
-    } else if (!AF_BUILTIN_TOOL_NAMES.includes(name) || !builtInVisible(name)) {
+    } else if (name !== 'agent_spawn' && (!AF_BUILTIN_TOOL_NAMES.includes(name) || !builtInVisible(name))) {
       continue; // dsh 原生工具与裸名别名：不在 AF 模型可见集
     }
     const af = AF_TOOL_SCHEMAS[name];

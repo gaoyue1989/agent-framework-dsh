@@ -9,6 +9,7 @@
     "./opensandbox-client": "./lib/opensandbox-client.js",
     "./sandbox-tools": "./lib/sandbox-tools.js",
     "./sandbox-world": "./lib/sandbox-world.js",
+    "./remote-spawn-tool": "./lib/remote-spawn-tool.js",
     "./package.json": "./package.json"
   },
   "files": [

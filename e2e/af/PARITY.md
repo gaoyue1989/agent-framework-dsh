@@ -1,11 +1,11 @@
 # AF e2e 验收矩阵（dsh 运行时）
 
-> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:31:36.212Z。
+> 由 `e2e/af/report.mjs` 生成，勿手改。上游基线 `a98771a3`（`e2e/af/AF_BASELINE`），生成于 2026-12-10T08:49:13.779Z。
 > 口径：上游 e2e 原样运行（spec 零改动，仅 `scripts/` 换 dsh 版）；🚫 = 直连 AF 内部表，按「存储层仅接口级兼容」单列。
 
-**合计 225 例：✅ 169　❌ 23　🚫 3　⏭️ 4　⬜ 26**
+**合计 225 例：✅ 185　❌ 23　🚫 3　⏭️ 6　⬜ 8**
 
-门禁口径（扣除 🚫 与上游 ⏭️）：**169 / 218 通过**
+门禁口径（扣除 🚫 与上游 ⏭️）：**185 / 216 通过**
 
 ## api-agui（✅ 6 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 6）
 
@@ -148,33 +148,33 @@
 |---|---|---|---|
 | R4 | R4 kill 执行副本 → 接管 interrupted | ✅ |  |
 
-## api-protocol（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 11，共 11）
+## api-protocol（✅ 11 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 11）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| GET | GET 未知键 → 404；卡片/metadata 透出 a2a_job.enabled=true | ⬜ |  |
-| — | 卡片透出 agent_protocol.enabled=true | ⬜ |  |
-| — | 幂等全链路：同键两次提交 → 同一 taskId、idempotent=true、仅建一个任务 | ⬜ |  |
-| — | 无 token 一律 401（GET/POST /tasks 与 /tasks/{id} 全路径） | ⬜ |  |
-| — | 无/错 token 一律 401（POST/GET 全路径） | ⬜ |  |
-| — | 未启用 A2A Job 的存量服务 /a2a/jobs 不可达（P0-1 守卫：条件装配关端点） | ⬜ |  |
-| — | 未启用协议的存量服务无 /tasks 端点，基础链路不受影响 | ⬜ |  |
-| — | 正确 token + 非法提交体 → 认证通过进入参数处理（非 401/404） | ⬜ |  |
-| — | 正确 token + 非法键/空 text → 400 | ⬜ |  |
-| — | 正确 token 通过认证：未知任务按 SDK 契约返回 error 体（非 401） | ⬜ |  |
-| — | 错 token 一律 401 | ⬜ |  |
+| GET | GET 未知键 → 404；卡片/metadata 透出 a2a_job.enabled=true | ✅ |  |
+| — | 卡片透出 agent_protocol.enabled=true | ✅ |  |
+| — | 幂等全链路：同键两次提交 → 同一 taskId、idempotent=true、仅建一个任务 | ✅ |  |
+| — | 无 token 一律 401（GET/POST /tasks 与 /tasks/{id} 全路径） | ✅ |  |
+| — | 无/错 token 一律 401（POST/GET 全路径） | ✅ |  |
+| — | 未启用 A2A Job 的存量服务 /a2a/jobs 不可达（P0-1 守卫：条件装配关端点） | ✅ |  |
+| — | 未启用协议的存量服务无 /tasks 端点，基础链路不受影响 | ✅ |  |
+| — | 正确 token + 非法提交体 → 认证通过进入参数处理（非 401/404） | ✅ |  |
+| — | 正确 token + 非法键/空 text → 400 | ✅ |  |
+| — | 正确 token 通过认证：未知任务按 SDK 契约返回 error 体（非 401） | ✅ |  |
+| — | 错 token 一律 401 | ✅ |  |
 
-## api-protocol-multi（✅ 0 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 7，共 7）
+## api-protocol-multi（✅ 5 / ❌ 0 / 🚫 0 / ⏭️ 2 / ⬜ 0，共 7）
 
 | ID | 用例 | 结果 | 说明 |
 |---|---|---|---|
-| P1 | P1 跨副本委派：LB 随机路由 spawn → 完成 → lead 收割汇总 | ⬜ |  |
-| P2 | P2 lead 副本 kill：registry 重建后另一副本接管轮询与收割 | ⬜ |  |
-| P3 | P3 member 事件跨副本对账：A 受理的任务 B 可 /events 全量回放 | ⬜ |  |
-| P4 | P4 TTL 治理恰好一次：过期远程行收口且不重复 resume | ⬜ |  |
-| P5 | P5 双副本无粘性冒烟：LB 入口 /status 与 /health 对随机路由透明 | ⬜ |  |
-| P6 | P6 存量零影响：协议关实例无 /tasks 端点（T8 口径） | ⬜ |  |
-| P7 | P7 A2A Job：同键两次提交（LB 随机路由）→ 同一 taskId、idempotent 收敛 | ⬜ |  |
+| P1 | P1 跨副本委派：LB 随机路由 spawn → 完成 → lead 收割汇总 | ✅ |  |
+| P2 | P2 lead 副本 kill：registry 重建后另一副本接管轮询与收割 | ⏭️ | 上游 skip/fixme |
+| P3 | P3 member 事件跨副本对账：A 受理的任务 B 可 /events 全量回放 | ✅ |  |
+| P4 | P4 TTL 治理恰好一次：过期远程行收口且不重复 resume | ⏭️ | 上游 skip/fixme |
+| P5 | P5 双副本无粘性冒烟：LB 入口 /status 与 /health 对随机路由透明 | ✅ |  |
+| P6 | P6 存量零影响：协议关实例无 /tasks 端点（T8 口径） | ✅ |  |
+| P7 | P7 A2A Job：同键两次提交（LB 随机路由）→ 同一 taskId、idempotent 收敛 | ✅ |  |
 
 ## api-reload（✅ 3 / ❌ 0 / 🚫 0 / ⏭️ 0 / ⬜ 0，共 3）
 
