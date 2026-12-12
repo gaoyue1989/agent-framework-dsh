@@ -18,6 +18,7 @@
  * @module oaf-server/event-store（经 @oaf/oaf-server 内部使用）
  */
 import { RespConnection, parseRedisUrl } from '@oaf/oaf-common/resp';
+import { RedisClusterClient, parseClusterNodes } from './redis-cluster.js';
 
 const DELTA_SUFFIX = '_DELTA';
 const DEFAULT_BATCH_SIZE = 200;
@@ -516,17 +517,29 @@ export class SessionEventStore {
  * cluster 模式在多副本阶段接入；当前显式拒绝，不静默降级成 standalone。
  */
 export function createEventLogFromEnv(env = process.env, log = console) {
-  if (String(env.AGENT_REDIS_MODE ?? 'standalone') === 'cluster') {
-    throw new Error('oaf-server: AGENT_REDIS_MODE=cluster 尚未接入（dsh 对齐路线 P9/P11）');
-  }
-  const parsed = parseRedisUrl(env.AGENT_REDIS_URL ?? 'redis://127.0.0.1:6379');
-  if (!parsed) throw new Error(`oaf-server: 非法 AGENT_REDIS_URL: ${env.AGENT_REDIS_URL}`);
   let prefix = String(env.AGENT_REDIS_PREFIX ?? '').trim();
   if (/[{}]/.test(prefix)) throw new Error('oaf-server: AGENT_REDIS_PREFIX 不能含 { }');
   if (prefix && !prefix.endsWith(':')) prefix += ':';
   const commandTimeoutMs = Number(env.AGENT_REDIS_COMMAND_TIMEOUT_MS ?? 2000);
   const connectTimeoutMs = Number(env.AGENT_REDIS_CONNECT_TIMEOUT_MS ?? 2000);
   const maxLenPerStream = Number(env.AGENT_REDIS_MAX_LEN_PER_STREAM ?? 250_000);
+
+  if (String(env.AGENT_REDIS_MODE ?? 'standalone').trim().toLowerCase() === 'cluster') {
+    const nodesRaw = String(env.AGENT_REDIS_CLUSTER_NODES ?? '').trim()
+      || String(env.AGENT_REDIS_URL ?? 'redis://127.0.0.1:6379').trim();
+    const nodes = parseClusterNodes(nodesRaw);
+    if (nodes.length === 0) {
+      throw new Error(`oaf-server: 非法 AGENT_REDIS_CLUSTER_NODES: ${env.AGENT_REDIS_CLUSTER_NODES}`);
+    }
+    const conn = new RedisClusterClient({ nodes, commandTimeoutMs, connectTimeoutMs, log });
+    const eventLog = new RedisEventLog({ conn, prefix, clusterMode: true, maxLenPerStream, log });
+    log.info('RedisClient configured (mode=cluster, nodes=%s, commandTimeout=%dms, connectTimeout=%dms, maxLenPerStream=%d, prefix="%s")',
+      nodes.map(n => n.id).join(','), commandTimeoutMs, connectTimeoutMs, maxLenPerStream, prefix);
+    return { conn, eventLog, prefix };
+  }
+
+  const parsed = parseRedisUrl(env.AGENT_REDIS_URL ?? 'redis://127.0.0.1:6379');
+  if (!parsed) throw new Error(`oaf-server: 非法 AGENT_REDIS_URL: ${env.AGENT_REDIS_URL}`);
   const conn = new RespConnection({
     host: parsed.host, port: parsed.port, password: parsed.password, db: parsed.db, tls: parsed.tls,
     commandTimeoutMs, connectTimeoutMs,

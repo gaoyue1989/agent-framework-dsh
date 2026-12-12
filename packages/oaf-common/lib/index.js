@@ -10,6 +10,13 @@
  */
 import { createHash } from 'node:crypto';
 import mysql from 'mysql2/promise';
+export {
+  KNOWN_TABLES,
+  MAX_TABLE_PREFIX_LENGTH,
+  resolveTablePrefix,
+  prefixTable,
+  prefixSqlTables,
+} from './table-prefix.js';
 
 /** 解析 AF 契约的 CHECKPOINT_JDBC_URL；非法输入抛错（fail-fast，不吞）。 */
 export function parseJdbcUrl(jdbcUrl) {

@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { Service } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { admitEncodedImages } from '@deepseek-ai/dsh-attachment';
-import { createPool, ensureDatabase, migrate, withTxn } from '@oaf/oaf-common';
+import { createPool, ensureDatabase, migrate, withTxn, resolveTablePrefix, prefixSqlTables } from '@oaf/oaf-common';
 import { AF_CUSTOM_TOOL_NAMES, AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool-catalog';
 import { badRequest, fileTooLargeError, internalError, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
 import {
@@ -74,6 +74,45 @@ import { MissingToolGuard, readMissingToolGuardConfig } from './missing-tool-gua
 import { SkillStateStore, UserSkillStore, filterSkillNamesByWhitelist, injectSkillReferences, isDeletableSkillName,
   isValidSkillName, isValidUserId, isValidSkillFilePath, normalizeSkillWhitelist, parseSkillFrontmatter,
   parseSkillReferences, parseSkillsQueryParam, stripInjectedSkills } from './user-skills.js';
+import {
+  MAX_USER_SKILL_ZIP_BYTES,
+  buildSkillsBundleZip,
+  buildUserSkillZip,
+  computeSkillsBundleVersion,
+  decodeSkillText,
+  extractUserSkillFromZip,
+  skillDownloadContentDisposition,
+  validateUserSkillZip,
+} from './skill-bundle.js';
+import { createLoopGuard, parseLoopGuardConfig } from './loop-guard.js';
+import { evictToolOutput, parseHarnessConfig } from './harness-config.js';
+import {
+  REMOTE_TASK_REGISTRY_DDL,
+  STATUS_TERMINAL,
+  upgradeConfirmContextSchema,
+  RemoteTaskRegistryStore,
+  RemoteConfirmBridge,
+} from './remote-task-registry.js';
+import {
+  MetricsRegistry,
+  createActuatorServer,
+  resolveManagementPort,
+} from './actuator-server.js';
+import {
+  parseBrowserConfig,
+  BrowserTakeoverManager,
+  createBrowserUpgradeHandler,
+} from './browser-control.js';
+import {
+  parseOpenVikingConfig,
+  OpenVikingClient,
+} from './openviking-client.js';
+import {
+  parseFileS3Config,
+  parseSkillS3Config,
+  S3StorageClient,
+  SkillS3SyncService,
+} from './s3-storage.js';
 import { SandboxBindingStore } from './sandbox-binding-store.js';
 import { DbSandboxLifecycleManager, parseJvmProp } from './sandbox-lifecycle.js';
 import { resultStateOf } from './history-nodes.js';
@@ -458,7 +497,47 @@ export const MIGRATIONS = [
       'DEALLOCATE PREPARE stmt_us_disabled',
     ],
   },
+  {
+    version: 21,
+    name: 'oaf-server-remote-task-registry-v21',
+    sql: [REMOTE_TASK_REGISTRY_DDL],
+  },
 ];
+
+/**
+ * 轻量 MySQL 连接池/连接代理：当 tablePrefix 非空时自动对 query/execute SQL 中的已知 OAF 表名加前缀；
+ * tablePrefix === '' 时严格 no-op，原样返回原对象。
+ */
+export function wrapPoolWithTablePrefix(pool, tablePrefix = '') {
+  if (!pool || !tablePrefix) return pool;
+  const rewriteSqlArg = (sql) => {
+    if (typeof sql === 'string') return prefixSqlTables(sql, tablePrefix);
+    if (sql && typeof sql === 'object' && typeof sql.sql === 'string') {
+      return { ...sql, sql: prefixSqlTables(sql.sql, tablePrefix) };
+    }
+    return sql;
+  };
+  const wrapTarget = (target) => new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (prop === 'query' || prop === 'execute') {
+        const fn = obj[prop];
+        if (typeof fn !== 'function') return fn;
+        return (sql, ...args) => fn.call(obj, rewriteSqlArg(sql), ...args);
+      }
+      if (prop === 'getConnection') {
+        const fn = obj[prop];
+        if (typeof fn !== 'function') return fn;
+        return async (...args) => {
+          const conn = await fn.apply(obj, args);
+          return conn ? wrapTarget(conn) : conn;
+        };
+      }
+      const val = Reflect.get(obj, prop, receiver);
+      return typeof val === 'function' ? val.bind(obj) : val;
+    },
+  });
+  return wrapTarget(pool);
+}
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
 const ACQUIRE_TIMEOUT_MS = 120_000;
@@ -589,6 +668,10 @@ const THREAD_ROUTES = [
   [['context'], { POST: 'handleContextInject', GET: 'handleContextList' }],
   [['context', KEY], { DELETE: 'handleContextRemove' }],
   [['files', 'archive'], { GET: 'handleFileArchive' }],
+  [['browser'], { GET: 'handleBrowserStatus' }],
+  [['browser', 'takeover'], { POST: 'handleBrowserTakeover' }],
+  [['browser', 'release'], { POST: 'handleBrowserRelease' }],
+  [['browser', 'vnc-ticket'], { POST: 'handleBrowserVncTicket' }],
 ];
 /** Spring 布尔 env 开关（AF FileConfig 的 uploadEnabled / downloadEnabled）；缺省开。 */
 function fileFlagEnabled(name) {
@@ -1216,6 +1299,38 @@ class OafServerService extends Service {
     this.uiProxyBypass = new Set();
     /** 调试辅助（OAF_TRACE_EVENTS=1）：把 dsh 事件序列打到实例日志，对照 AF 帧序时用 */
     this.traceOn = process.env.OAF_TRACE_EVENTS === '1';
+    /** Loop Guard 配置与 Harness 运行时配置（Phase 1 parity） */
+    this.loopGuardConfig = parseLoopGuardConfig();
+    this.harnessConfig = parseHarnessConfig();
+    /** Phase 2 parity：表前缀、远程任务登记与确认桥、Actuator 指标注册表 */
+    this.tablePrefix = resolveTablePrefix();
+    this.remoteTaskRegistry = undefined;
+    this.remoteConfirmBridge = undefined;
+    this.metricsRegistry = new MetricsRegistry();
+    this.actuatorServer = null;
+    /** Phase 3 parity：浏览器人工接管与 VNC 票据管理 */
+    this.browserConfig = parseBrowserConfig();
+    this.browserManager = new BrowserTakeoverManager(this.browserConfig);
+    this._browserUpgradeDetachers = [];
+    /** Phase 4 parity：OpenViking 外部记忆客户端（默认 local，严格 no-op） */
+    this.openVikingConfig = parseOpenVikingConfig();
+    this.openVikingClient = new OpenVikingClient(this.openVikingConfig, { log: console });
+    /** Phase 5 parity：S3 文件存储与技能目录同步（默认 local，保持本地磁盘行为不变） */
+    this.fileS3Config = parseFileS3Config();
+    this.skillS3Config = parseSkillS3Config();
+    this.fileS3Client = (this.fileS3Config.type === 's3' && this.fileS3Config.bucket)
+      ? new S3StorageClient(this.fileS3Config)
+      : null;
+    this.skillS3Sync = (this.skillS3Config.type === 's3' && this.skillS3Config.bucket)
+      ? new SkillS3SyncService({
+        client: new S3StorageClient(this.skillS3Config),
+        stagingDir: this.skillS3Config.stagingDir,
+        prefix: this.skillS3Config.prefix,
+        syncIntervalMs: this.skillS3Config.syncIntervalMs,
+        upgradePolicy: this.skillS3Config.upgradePolicy,
+        log: console,
+      })
+      : null;
   }
 
   static defaults() {
@@ -1261,8 +1376,15 @@ class OafServerService extends Service {
     if (!jdbcUrl) throw new Error('oaf-server: 缺少 CHECKPOINT_JDBC_URL');
     const poolOpts = { jdbcUrl, username: process.env.CHECKPOINT_USERNAME, password: process.env.CHECKPOINT_PASSWORD };
     await ensureDatabase(poolOpts);
-    this.pool = createPool(poolOpts);
+    this.tablePrefix = resolveTablePrefix();
+    this.pool = wrapPoolWithTablePrefix(createPool(poolOpts), this.tablePrefix);
     await migrate(this.pool, MIGRATIONS, 'oaf_schema_version_oaf_server');
+    await upgradeConfirmContextSchema(this.pool, { tablePrefix: this.tablePrefix });
+    this.remoteTaskRegistry = new RemoteTaskRegistryStore(this.pool, { tablePrefix: this.tablePrefix });
+    this.remoteConfirmBridge = new RemoteConfirmBridge({
+      registryStore: this.remoteTaskRegistry,
+      authToken: process.env.AGENT_PROTOCOL_AUTH_TOKEN ?? null,
+    });
     // AF TurnLeaseStore 配置（AgentScopeConfig）：TTL 60s / 续租 20s / 硬寿命 120m（支持 AGENT_JVM_OPTS 覆盖）
     const maxLifetimeMinutes = parseJvmProp(
       process.env.AGENT_JVM_OPTS,
@@ -1408,9 +1530,110 @@ class OafServerService extends Service {
     this.skillStateStore = new SkillStateStore(this.pool, {
       getConfigDir: () => this.ctx.oafLoader?.config?.configDir ?? null,
     });
+    await this.startActuator();
+    await this.startSkillS3Sync();
+  }
+
+  /** Phase 5: 启动 S3 技能目录周期同步（fail-soft，未启用时严格 no-op）。 */
+  async startSkillS3Sync() {
+    if (!this.skillS3Sync) return false;
+    try {
+      await this.skillS3Sync.syncOnce().catch((err) => {
+        console.warn(`[oaf-server] initial skill S3 sync failed (fail-soft): ${err?.message ?? err}`);
+      });
+      this.skillS3Sync.start();
+      return true;
+    } catch (err) {
+      console.warn(`[oaf-server] skill S3 sync start failed (fail-soft): ${err?.message ?? err}`);
+      return false;
+    }
+  }
+
+  /** Phase 5: 停止 S3 技能目录周期同步。 */
+  stopSkillS3Sync() {
+    try {
+      this.skillS3Sync?.stop?.();
+    } catch { /* ignore */ }
+  }
+
+  /** 启动轻量 Actuator 管理端口（MANAGEMENT_SERVER_PORT 为 0/false/null 时跳过；EADDRINUSE fail-soft 告警）。 */
+  async startActuator({ port, host = '0.0.0.0', env = process.env } = {}) {
+    if (!this.metricsRegistry) this.metricsRegistry = new MetricsRegistry();
+    let resolvedPort;
+    if (port === undefined) {
+      resolvedPort = resolveManagementPort(env);
+      if (resolvedPort === null || resolvedPort === 0) return null;
+    } else if (port === null || port === false || port === '0' || port === 'false') {
+      return null;
+    } else {
+      resolvedPort = port;
+    }
+    const actuator = createActuatorServer({
+      port: resolvedPort,
+      host,
+      registry: this.metricsRegistry,
+      healthCheck: async () => ({
+        status: 'UP',
+        db: this.pool ? 'UP' : 'UNKNOWN',
+      }),
+    });
+    if (!actuator.enabled) return null;
+    try {
+      const info = await actuator.start();
+      this.actuatorServer = actuator;
+      return info;
+    } catch (err) {
+      if (err?.code === 'EADDRINUSE') {
+        console.warn(`[oaf-server] actuator port ${resolvedPort} already in use (EADDRINUSE), skipping actuator server`);
+        this.actuatorServer = null;
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /** 优雅关闭 Actuator 管理端口。 */
+  async stopActuator() {
+    const srv = this.actuatorServer;
+    this.actuatorServer = null;
+    if (srv) await srv.stop().catch(() => {});
+  }
+
+  /** 挂载浏览器 VNC WebSocket upgrade 监听（仅当 browserConfig.enabled 且存在 HTTP Server）。 */
+  attachBrowserUpgrade(httpServer = null) {
+    if (!this.browserConfig?.enabled || !this.browserManager) return null;
+    const web = this.ctx?.webServer;
+    const srv = httpServer
+      ?? web?.server
+      ?? web?.httpServer
+      ?? web?._server
+      ?? (typeof web?.on === 'function' ? web : null);
+    if (!srv || typeof srv.on !== 'function') return null;
+    const handler = createBrowserUpgradeHandler({
+      config: this.browserConfig,
+      manager: this.browserManager,
+    });
+    srv.on('upgrade', handler);
+    const detach = () => {
+      if (typeof srv.off === 'function') srv.off('upgrade', handler);
+      else if (typeof srv.removeListener === 'function') srv.removeListener('upgrade', handler);
+    };
+    this._browserUpgradeDetachers ??= [];
+    this._browserUpgradeDetachers.push(detach);
+    return detach;
+  }
+
+  async stop() {
+    for (const detach of this._browserUpgradeDetachers ?? []) {
+      try { detach(); } catch { /* ignore */ }
+    }
+    this._browserUpgradeDetachers = [];
+    this.stopSkillS3Sync();
+    await this.stopActuator();
   }
 
   async [Service.dispose]() {
+    await this.stop().catch(() => {});
     this.cleanup?.stop();
     if (this.sandboxTimer) clearInterval(this.sandboxTimer);
     if (this.skillTempGcTimer) clearInterval(this.skillTempGcTimer);
@@ -1600,7 +1823,7 @@ class OafServerService extends Service {
         if (exec?.agent && ['present_file', 'present_url'].includes(exec.name)) {
           this.flushFileReady(String(exec.agent.id)).catch((err) => console.error('[oaf-server] file_ready:', err));
         }
-        return decision;
+        return this.applyToolPostHooks(exec, result, decision);
       }),
     ];
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
@@ -1608,6 +1831,44 @@ class OafServerService extends Service {
     // dsh 原生工具 / 裸名别名不在 AF 的模型可见集里，被模型点到时按 AF 的未知工具口径回错
     const liftGuard = this.ctx.tools.guard((exec) => this.toolGuard(exec));
     this.ctx.effect(() => () => liftGuard());
+  }
+
+  /**
+   * Phase 1 Loop Guard outcome tracking + Harness Tool Result Eviction.
+   * Non-invasive when disabled or within maxChars.
+   */
+  applyToolPostHooks(exec, result, decision) {
+    if (this.metricsRegistry && exec?.name) {
+      this.metricsRegistry.incToolCall(String(exec.name), result?.isError ? 'error' : 'ok');
+    }
+    const rt = exec?.agent ? this.runtimes?.get?.(String(exec.agent.id)) : null;
+    if (rt?.loopGuard && exec?.name) {
+      const verdict = rt.loopGuard.recordToolResult(String(exec.name), Boolean(result?.isError));
+      if (verdict.action !== 'allow' && verdict.message) {
+        console.warn(`[loop-guard] post-execute ${verdict.action} sid=${rt.sessionId} tool=${exec.name} reason=${verdict.reason}`);
+      }
+    }
+    const evictionCfg = this.harnessConfig?.toolEviction;
+    if (!evictionCfg?.enabled || !decision || decision.kind !== 'accept') {
+      return decision;
+    }
+    const blocks = Array.isArray(decision.content)
+      ? decision.content
+      : (Array.isArray(result?.content) ? result.content : null);
+    if (!blocks || blocks.length === 0) return decision;
+    let changed = false;
+    const nextBlocks = blocks.map((block, idx) => {
+      if (block?.type !== 'text' || typeof block.text !== 'string') return block;
+      if (block.text.length <= evictionCfg.maxChars) return block;
+      const out = evictToolOutput(block.text, this.harnessConfig, {
+        workspaceDir: rt?.workspace,
+        callId: exec?.callId ? (blocks.length > 1 ? `${exec.callId}_${idx}` : String(exec.callId)) : undefined,
+      });
+      if (!out.evicted) return block;
+      changed = true;
+      return { ...block, text: out.text };
+    });
+    return changed ? { ...decision, content: nextBlocks } : decision;
   }
 
   /** 工具全名 → ui 元数据 {resourceUri, server}（MCP Apps；config ui 节的卡片工具映射）。 */
@@ -2116,6 +2377,15 @@ class OafServerService extends Service {
       return undefined;
     }
     if (!name.startsWith('mcp__') && !AF_TOOL_SCHEMAS[name]) return `Tool not found: ${name}`;
+    if (rt.loopGuard) {
+      const verdict = rt.loopGuard.checkToolCall(name, exec.input ?? exec.arguments);
+      if (verdict.action === 'warn' && verdict.message) {
+        console.warn(`[loop-guard] warn sid=${rt.sessionId} tool=${name} reason=${verdict.reason}`);
+      } else if (verdict.action === 'intervene' || verdict.action === 'block') {
+        console.warn(`[loop-guard] ${verdict.action} sid=${rt.sessionId} tool=${name} reason=${verdict.reason}`);
+        return verdict.message;
+      }
+    }
     return undefined;
   }
 
@@ -2239,6 +2509,7 @@ class OafServerService extends Service {
    * 返回的 complete 在流结束时补 usage 与耗时。
    */
   recordLlmCall(rt, options, { model = options.model, usage = null, durationMs = 0, preset = false } = {}) {
+    this.metricsRegistry?.incLlmCall(model ?? 'unknown', 'ok');
     const timestamp = Date.now();
     const callId = `call-${timestamp}-${rt.callIndex++}`;
     const systemText = preset ? presetLoggedSystemText : loggedSystemText;
@@ -2273,8 +2544,45 @@ class OafServerService extends Service {
     return rows.map((r) => ({ key: r.ctx_key, title: r.title, content: r.content }));
   }
 
+  /** Phase 4: 外部记忆召回（OpenViking；禁用或失败时 fail-soft 返回 []）。 */
+  async recallExternalMemory(query, { userId = '', limit = 5 } = {}) {
+    if (!this.openVikingClient?.isEnabled?.()) return [];
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    try {
+      const tasks = [
+        this.openVikingClient.search(q, { userId, limit }).catch(() => []),
+      ];
+      if (this.openVikingConfig?.mcpSharedContext) {
+        tasks.push(this.openVikingClient.getSharedContext(q, { userId, limit }).catch(() => []));
+      }
+      const results = await Promise.all(tasks);
+      const merged = [];
+      for (const list of results) {
+        if (Array.isArray(list)) merged.push(...list);
+      }
+      return merged;
+    } catch (err) {
+      console.warn(`[oaf-server] recallExternalMemory failed: ${err?.message ?? err}`);
+      return [];
+    }
+  }
+
+  /** Phase 4: fail-soft 外部记忆会话提交（禁用或 sessionCommit=false 时严格 no-op）。 */
+  async commitExternalMemory(sessionId, { userId = '', messages = [] } = {}) {
+    if (!this.openVikingClient?.isEnabled?.() || !this.openVikingConfig?.sessionCommit) {
+      return { ok: false, skipped: true };
+    }
+    try {
+      return await this.openVikingClient.commitSession(sessionId, { userId, messages });
+    } catch (err) {
+      console.warn(`[oaf-server] commitExternalMemory failed (sid=${sessionId}): ${err?.message ?? err}`);
+      return { ok: false, error: err?.message ?? String(err) };
+    }
+  }
+
   /** 每轮起始准备：会话级白名单收敛 + 上下文条目读出（系统提示词在每次模型请求时按此装配）。 */
-  async prepareTurnContext(rt, { tools = null, skills = null, systemPrompt = null } = {}) {
+  async prepareTurnContext(rt, { tools = null, skills = null, systemPrompt = null, query = null, userId = null } = {}) {
     const loader = this.ctx.oafLoader;
     const business = this.registryToolNames().filter(isBusinessTool);
     rt.turnWhitelist = resolveToolWhitelist(tools, business);
@@ -2294,6 +2602,27 @@ class OafServerService extends Service {
       console.warn('[oaf-server] session context load failed:', err?.message ?? err);
       return [];
     });
+    if (this.openVikingClient?.isEnabled?.()) {
+      const effectiveQuery = query ?? rt.lastUserText ?? '';
+      const effectiveUserId = userId ?? rt.userId ?? '';
+      const recalled = await this.recallExternalMemory(effectiveQuery, { userId: effectiveUserId });
+      rt.externalMemoryItems = recalled;
+      if (recalled.length > 0) {
+        const lines = recalled
+          .map((item) => {
+            if (typeof item === 'string') return item.trim();
+            if (!item || typeof item !== 'object') return '';
+            return String(item.rendered ?? item.content ?? item.text ?? item.summary ?? JSON.stringify(item)).trim();
+          })
+          .filter(Boolean);
+        if (lines.length > 0) {
+          rt.contextEntries = [
+            ...rt.contextEntries,
+            { key: 'openviking_memory', title: 'External Memory', content: lines.join('\n') },
+          ];
+        }
+      }
+    }
   }
 
   // ── 会话标题（AF SessionTitleService）：首条用户消息后异步调标题模型，失败/空结果回退首条消息截断 ──
@@ -2508,7 +2837,9 @@ class OafServerService extends Service {
    *   （AF 的 sink 在源 flux complete 时才关，天然晚于收尾；dsh 在这里收流，次序必须显式保证）。
    */
   async endTurn(rt) {
+    const wasOpen = Boolean(rt.turnOpen);
     rt.turnOpen = false;
+    if (wasOpen) this.metricsRegistry?.decActiveTurns();
     const sbxSid = rt.sandboxSessionId ?? rt.sessionId;
     // 放锁前先圈定本轮的流：放锁后排队中的下一轮即可开跑并登记它的流，不能被这里迟到关掉
     const writers = [...rt.writers];
@@ -2555,6 +2886,17 @@ class OafServerService extends Service {
       });
     }
     this.scheduleMemoryFlush(rt);
+    if (this.openVikingClient?.isEnabled?.() && this.openVikingConfig?.sessionCommit) {
+      const ovkMessages = [];
+      if (rt.lastUserText) ovkMessages.push({ role: 'user', content: String(rt.lastUserText) });
+      if (rt.lastAssistantText) ovkMessages.push({ role: 'assistant', content: String(rt.lastAssistantText) });
+      if (ovkMessages.length > 0) {
+        void this.commitExternalMemory(rt.sessionId, {
+          userId: rt.userId ?? '',
+          messages: ovkMessages,
+        });
+      }
+    }
   }
 
   /**
@@ -2834,9 +3176,11 @@ class OafServerService extends Service {
     rt.turnCancelled = false;
     rt.turnState = createTurnSerializer({ sessionId, turnId: replyId, createdAtMs: Date.now(), uiByTool: this.uiByTool() });
     rt.turnState.stageEnabled = this.stageProgressEnabled();
+    rt.loopGuard = this.loopGuardConfig?.enabled ? createLoopGuard(this.loopGuardConfig) : null;
     this.armDirectReturn(rt.turnState);
     if (writer) rt.writers.add(writer);
     rt.turnOpen = true;
+    this.metricsRegistry?.incActiveTurns();
     rt.leaseLostReason = null;
     rt.leaseLostNotified = false;
     try {
@@ -2863,7 +3207,7 @@ class OafServerService extends Service {
       // beginTurn：seq 计数器从流顶端播种（必须在拿到租约之后）
       await this.eventStore.seedSeq(sessionId);
       rt.workspace = await this.workspaceFor(sessionId);
-      await this.prepareTurnContext(rt, { tools, skills, systemPrompt });
+      await this.prepareTurnContext(rt, { tools, skills, systemPrompt, query: text, userId });
       rt.presetAnswer = preset ? String(preset.answer) : null;
       const agent = await this.attachAgent(rt);
       // 用户消息的 content 块（AF UploadWorkspaceInjector.buildContentBlocks）：
@@ -2893,7 +3237,10 @@ class OafServerService extends Service {
       const errText = `turn_setup_failed: ${message}`;
       console.warn(`[oaf-server] turn setup failed, rolling back (sid=${sessionId}): ${message}`);
       await this.intent.fail(sessionId, replyId, errText, TURN_INTENT_FAILED_TTL_MS);
-      rt.turnOpen = false;
+      if (rt.turnOpen) {
+        rt.turnOpen = false;
+        this.metricsRegistry?.decActiveTurns();
+      }
       if (writer) {
         rt.writers.delete(writer);
         writer.control(writer.aguiRenderer ? runErrorFrame(sessionId, replyId, errText) : controlFrames.error(errText, sessionId));
@@ -3160,6 +3507,7 @@ class OafServerService extends Service {
     rt.touchedAt = Date.now();
     rt.leaseToken = token;
     rt.turnOpen = true;
+    this.metricsRegistry?.incActiveTurns();
     rt.leaseLostReason = null;
     rt.leaseLostNotified = false;
     rt.terminalEmitted = false;
@@ -3202,12 +3550,17 @@ class OafServerService extends Service {
     return token;
   }
 
-  /** confirm_context 消费（CAS）：返回 {ok, row} 或 {error, status}。 */
-  async consumeConfirm(sessionId, results) {
-    const [rows] = await this.pool.query(
-      'SELECT session_id, tool_calls_json, reply_id, system_prompt, consumed FROM confirm_context WHERE session_id = ?',
-      [sessionId],
-    );
+  /** confirm_context 消费（CAS）：返回 {ok, row, decision, confirmKey, remoteTask} 或 {error, status}。 */
+  async consumeConfirm(sessionId, results, { confirmKey = null } = {}) {
+    const [rows] = confirmKey
+      ? await this.pool.query(
+          'SELECT session_id, confirm_key, tool_calls_json, reply_id, system_prompt, remote_task, consumed FROM confirm_context WHERE session_id = ? AND confirm_key = ?',
+          [sessionId, confirmKey],
+        )
+      : await this.pool.query(
+          'SELECT session_id, confirm_key, tool_calls_json, reply_id, system_prompt, remote_task, consumed FROM confirm_context WHERE session_id = ?',
+          [sessionId],
+        );
     const row = rows[0];
     if (!row || Number(row.consumed) === 1) {
       return row
@@ -3221,14 +3574,28 @@ class OafServerService extends Service {
       }
     }
     const decision = (results ?? []).some((r) => r.confirmed) ? 'approved' : 'denied';
-    const [upd] = await this.pool.query(
-      'UPDATE confirm_context SET consumed = 1, decision = ? WHERE session_id = ? AND consumed = 0',
-      [decision, sessionId],
-    );
+    const rowConfirmKey = row.confirm_key ?? confirmKey ?? null;
+    const [upd] = rowConfirmKey != null
+      ? await this.pool.query(
+          'UPDATE confirm_context SET consumed = 1, decision = ? WHERE session_id = ? AND confirm_key = ? AND consumed = 0',
+          [decision, sessionId, rowConfirmKey],
+        )
+      : await this.pool.query(
+          'UPDATE confirm_context SET consumed = 1, decision = ? WHERE session_id = ? AND consumed = 0',
+          [decision, sessionId],
+        );
     if (upd.affectedRows === 0) return { error: 'confirm_already_consumed', status: 409 };
     const rt = this.runtimeOf(sessionId);
     if (row.system_prompt != null) rt.turnSystemPrompt = row.system_prompt;
-    return { ok: true, row, decision };
+    let remoteTask = null;
+    if (row.remote_task != null && row.remote_task !== '') {
+      if (typeof row.remote_task === 'object') {
+        remoteTask = row.remote_task;
+      } else {
+        try { remoteTask = JSON.parse(String(row.remote_task)); } catch { remoteTask = { raw: String(row.remote_task) }; }
+      }
+    }
+    return { ok: true, row, decision, confirmKey: rowConfirmKey ?? 'local', remoteTask };
   }
 
   /** Redis 决策键（多副本确认中继；前缀与事件流同源）。 */
@@ -3451,12 +3818,17 @@ class OafServerService extends Service {
     register({ kind: 'exact', path: '/tools', methods: ['GET'], handler: (req, res) => this.handleTools(req, res) });
     register({ kind: 'exact', path: '/mcp', methods: ['GET'], handler: (req, res) => sendJson(res, 200, this.mcpSummaries()) });
     register({ kind: 'prefix', path: '/skills', methods: ['GET', 'POST', 'PUT', 'DELETE'], handler: (req, res) => this.handleSkills(req, res) });
+    register({ kind: 'exact', path: '/internal/skills/version', methods: ['GET'], handler: (req, res) => this.handleInternalSkillsVersion(req, res) });
+    register({ kind: 'exact', path: '/internal/skills/bundle', methods: ['GET'], handler: (req, res) => this.handleInternalSkillsBundle(req, res) });
 
     // 唯一对话入口；非 POST 落到 /threads/{sessionId}（sessionId = "chat"），与 Spring 的映射选择一致
     register({ kind: 'exact', path: '/threads/chat', handler: (req, res) => (req.method === 'POST' ? this.handleChat(req, res) : this.handleThreads(req, res)) });
 
     // /threads/{sid}/** 与 /threads 列表
     register({ kind: 'prefix', path: '/threads', handler: (req, res) => this.handleThreads(req, res) });
+    if (this.browserConfig?.enabled) {
+      this.attachBrowserUpgrade(web?.server ?? web?.httpServer ?? web?._server ?? (typeof web?.on === 'function' ? web : null));
+    }
 
     // Debug Console / Monitor 独立页入口与静态资源（AF DebugController / MonitorPageController）
     // /debug/monitor、/debug/user-skills、/debug/sandbox-*、/debug/config/* 等均比 /debug 更具体，优先命中
@@ -3713,6 +4085,78 @@ class OafServerService extends Service {
     return configDir ? path.join(configDir, 'skills') : null;
   }
 
+  /** 解析所有配置的 skills 目录列表（支持 oafLoader.skillsDirs 或单目录回退）。 */
+  skillsDirsFor() {
+    if (Array.isArray(this.ctx?.oafLoader?.skillsDirs) && this.ctx.oafLoader.skillsDirs.length > 0) {
+      return this.ctx.oafLoader.skillsDirs.filter(Boolean);
+    }
+    const single = this.skillsDirFor();
+    return single ? [single] : [];
+  }
+
+  /** GET /internal/skills/version —— 技能包版本指纹（AF SkillBundleController）。 */
+  async handleInternalSkillsVersion(_req, res) {
+    try {
+      const disabled = this.skillStateStore ? await this.skillStateStore.disabledSet().catch(() => null) : null;
+      const info = computeSkillsBundleVersion(this.skillsDirsFor(), { disabled });
+      return this.json(res, 200, {
+        version: info.version,
+        skillCount: info.skillCount,
+        fileCount: info.fileCount,
+        sizeBytes: info.sizeBytes,
+        serverProtocol: info.serverProtocol,
+      });
+    } catch (err) {
+      return this.json(res, 503, {
+        error: 'skills_bundle_unavailable',
+        message: err?.message ?? 'Skills bundle unavailable',
+      });
+    }
+  }
+
+  /** GET /internal/skills/bundle —— 技能包 ZIP 导出（支持 ?version= / If-None-Match 304 / 版本不匹配 404）。 */
+  async handleInternalSkillsBundle(req, res) {
+    try {
+      const q = new URL(req.url, 'http://x').searchParams;
+      const requestedVersion = q.get('version');
+      const ifNoneMatch = req.headers?.['if-none-match'] ?? null;
+      const disabled = this.skillStateStore ? await this.skillStateStore.disabledSet().catch(() => null) : null;
+      const bundle = buildSkillsBundleZip(this.skillsDirsFor(), {
+        disabled,
+        version: requestedVersion,
+        ifNoneMatch,
+      });
+      if (bundle.notModified) {
+        res.writeHead(304, {
+          ETag: bundle.etag,
+          'X-Bundle-Version': bundle.version,
+        });
+        return res.end();
+      }
+      if (bundle.versionMatch === false) {
+        return this.json(res, 404, {
+          error: 'version_mismatch',
+          message: `Requested skills bundle version '${requestedVersion}' does not match current version '${bundle.version}'`,
+          currentVersion: bundle.version,
+        });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': bundle.buffer.length,
+        'X-Bundle-Sha256': bundle.sha256,
+        'X-Bundle-Version': bundle.version,
+        ETag: bundle.etag,
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(req.method === 'HEAD' ? undefined : bundle.buffer);
+    } catch (err) {
+      return this.json(res, 503, {
+        error: 'skills_bundle_unavailable',
+        message: err?.message ?? 'Skills bundle unavailable',
+      });
+    }
+  }
+
   /** 检查 skills 目录是否只读（目录不存在时向上找最近存在祖先检查写权限）。 */
   isSkillsDirReadOnly(skillsDir) {
     if (!skillsDir) return true;
@@ -3939,7 +4383,204 @@ class OafServerService extends Service {
         if (segments.length === 1 && method === 'GET') {
           return json(200, { userId: header, skills: await this.userSkillStore.listSkills(header), tombstones: await this.userSkillStore.listTombstones(header) });
         }
+        // POST /skills/users/upload —— multipart zip 上传个人技能（10MB 上限，L2 同名新建 409）
+        if (segments.length === 2 && segments[1] === 'upload' && method === 'POST') {
+          const maxZipMb = Math.floor(MAX_USER_SKILL_ZIP_BYTES / (1024 * 1024));
+          const readLimit = MAX_USER_SKILL_ZIP_BYTES + 256 * 1024;
+          let body;
+          try {
+            body = await this.readBody(req, readLimit);
+          } catch (err) {
+            if (err?.statusCode === 413) {
+              return json(413, fileTooLargeError(maxZipMb));
+            }
+            throw err;
+          }
+          let parsedFiles = parseMultipartFiles(req.headers['content-type'], body, 'file');
+          if (!parsedFiles || parsedFiles.length === 0) {
+            parsedFiles = parseMultipartFiles(req.headers['content-type'], body, null);
+          }
+          const uploaded = Array.isArray(parsedFiles) && parsedFiles.length > 0 ? parsedFiles[0] : null;
+          if (!uploaded || !uploaded.bytes || uploaded.bytes.length === 0) {
+            return json(400, { error: 'no_file_uploaded', message: '请上传 zip 文件' });
+          }
+          if (uploaded.bytes.length > MAX_USER_SKILL_ZIP_BYTES) {
+            return json(413, fileTooLargeError(maxZipMb));
+          }
+          const existingPackageSkills = new Set(
+            (this.ctx?.oafLoader?.skills ?? []).map((s) => s?.name).filter(Boolean),
+          );
+          const existingUserRows = await this.userSkillStore.listSkills(header);
+          const existingUserSkills = new Set(existingUserRows.map((r) => r.name));
+          const extracted = extractUserSkillFromZip(uploaded.bytes, {
+            maxZipBytes: MAX_USER_SKILL_ZIP_BYTES,
+            existingPackageSkills,
+            existingUserSkills,
+          });
+          if (!extracted.valid) {
+            if (extracted.errors.some((e) => e.code === 'zip_too_large')) {
+              return json(413, fileTooLargeError(maxZipMb));
+            }
+            const conflictErr = extracted.errors.find((e) => e.code === 'name_conflicts_with_package');
+            if (conflictErr) {
+              return json(409, { error: 'name_conflicts_with_package', message: conflictErr.message });
+            }
+            const firstErr = extracted.errors[0];
+            return json(400, {
+              error: firstErr?.code ?? 'invalid_skill_zip',
+              message: firstErr?.message ?? 'Skill zip 校验失败',
+              errors: extracted.errors,
+            });
+          }
+          await this.userSkillStore.writeSkill(header, extracted.name, extracted.content);
+          return json(200, {
+            userId: header,
+            name: extracted.name,
+            files: extracted.files.map((f) => f.path),
+            skipped: extracted.skipped,
+            message: `上传成功: ${extracted.name}`,
+          });
+        }
+        // POST /skills/users/validate —— multipart zip 校验（恒返回 HTTP 200 结构化报告）
+        if (segments.length === 2 && segments[1] === 'validate' && method === 'POST') {
+          const maxZipMb = Math.floor(MAX_USER_SKILL_ZIP_BYTES / (1024 * 1024));
+          const readLimit = MAX_USER_SKILL_ZIP_BYTES + 256 * 1024;
+          let body = null;
+          let bodyTooLarge = false;
+          try {
+            body = await this.readBody(req, readLimit);
+          } catch (err) {
+            if (err?.statusCode === 413) {
+              bodyTooLarge = true;
+            } else {
+              throw err;
+            }
+          }
+          if (bodyTooLarge) {
+            const errObj = { code: 'zip_too_large', path: '', message: fileTooLargeError(maxZipMb).message };
+            return json(200, {
+              userId: header,
+              valid: false,
+              name: '',
+              action: 'none',
+              skillRoot: '.',
+              summary: { fileCount: 0, skippedCount: 0, errorCount: 1, warningCount: 0 },
+              errors: [errObj],
+              warnings: [],
+              files: [],
+              skipped: [],
+              message: errObj.message,
+            });
+          }
+          let parsedFiles = parseMultipartFiles(req.headers['content-type'], body, 'file');
+          if (!parsedFiles || parsedFiles.length === 0) {
+            parsedFiles = parseMultipartFiles(req.headers['content-type'], body, null);
+          }
+          const uploaded = Array.isArray(parsedFiles) && parsedFiles.length > 0 ? parsedFiles[0] : null;
+          if (!uploaded || !uploaded.bytes || uploaded.bytes.length === 0) {
+            const errObj = { code: 'empty_file', path: '', message: '上传的 zip 文件为空' };
+            return json(200, {
+              userId: header,
+              valid: false,
+              name: '',
+              action: 'none',
+              skillRoot: '.',
+              summary: { fileCount: 0, skippedCount: 0, errorCount: 1, warningCount: 0 },
+              errors: [errObj],
+              warnings: [],
+              files: [],
+              skipped: [],
+              message: errObj.message,
+            });
+          }
+          const existingPackageSkills = new Set(
+            (this.ctx?.oafLoader?.skills ?? []).map((s) => s?.name).filter(Boolean),
+          );
+          const existingUserRows = await this.userSkillStore.listSkills(header);
+          const existingUserSkills = new Set(existingUserRows.map((r) => r.name));
+          const result = validateUserSkillZip(uploaded.bytes, {
+            maxZipBytes: MAX_USER_SKILL_ZIP_BYTES,
+            existingPackageSkills,
+            existingUserSkills,
+          });
+          const action = !result.name ? 'none' : (existingUserSkills.has(result.name) ? 'update' : 'create');
+          const warnings = result.skipped.length > 0
+            ? [{ code: 'binary_files_skipped', path: '', message: `已跳过 ${result.skipped.length} 个非文本/二进制文件` }]
+            : [];
+          return json(200, {
+            userId: header,
+            valid: result.valid,
+            name: result.name,
+            action,
+            skillRoot: result.skillRoot,
+            summary: {
+              fileCount: result.files.length,
+              skippedCount: result.skipped.length,
+              errorCount: result.errors.length,
+              warningCount: warnings.length,
+            },
+            errors: result.errors,
+            warnings,
+            files: result.files.map((f) => f.path),
+            skipped: result.skipped,
+            message: result.valid
+              ? `校验通过 (${action}): ${result.name}`
+              : (result.errors[0]?.message ?? '校验失败'),
+          });
+        }
         if (!isValidSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        // GET /skills/users/{name}/download —— 打包下载用户个人技能 zip
+        if (segments.length === 3 && segments[2] === 'download' && method === 'GET') {
+          const row = await this.userSkillStore.findRow(header, name);
+          if (!row || Number(row.deleted) !== 0) {
+            return json(404, { error: 'not_found', message: `用户技能 '${name}' 不存在` });
+          }
+          const zipBuf = buildUserSkillZip({ name, content: String(row.content ?? '') }, { wrapDir: false });
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': skillDownloadContentDisposition(name),
+            'Content-Length': zipBuf.length,
+            'X-Content-Type-Options': 'nosniff',
+          });
+          return res.end(req.method === 'HEAD' ? undefined : zipBuf);
+        }
+        // POST /skills/users/{name}/sync-from-package —— 从 L2 包内技能目录复制到 L4 UserSkillStore
+        if (segments.length === 3 && segments[2] === 'sync-from-package' && method === 'POST') {
+          const skillsDir = this.skillsDirFor();
+          const skillDir = this.resolveSkillDir(skillsDir, name);
+          if (!skillDir) {
+            return json(404, { error: 'not_found', message: `包内技能 '${name}' 不存在` });
+          }
+          const entries = this.collectSkillZipEntries(skillDir, name);
+          const prefix = `${name}/`;
+          const files = [];
+          const skipped = [];
+          let skillMdContent = null;
+          for (const entry of entries) {
+            const relPath = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : entry.name;
+            if (!relPath || !isValidSkillFilePath(relPath)) continue;
+            const decoded = decodeSkillText(entry.data);
+            if (decoded == null) {
+              skipped.push(relPath);
+            } else {
+              files.push(relPath);
+              if (relPath === 'SKILL.md') skillMdContent = decoded;
+            }
+          }
+          if (skillMdContent == null) {
+            return json(404, { error: 'not_found', message: `包内技能 '${name}' 缺少可读的 SKILL.md` });
+          }
+          files.sort((a, b) => (a === 'SKILL.md' ? -1 : (b === 'SKILL.md' ? 1 : (a < b ? -1 : 1))));
+          skipped.sort();
+          await this.userSkillStore.writeSkill(header, name, skillMdContent);
+          return json(200, {
+            userId: header,
+            name,
+            files,
+            skipped,
+            message: `已从包内同步技能 '${name}' 到个人空间`,
+          });
+        }
         // PUT /skills/users/{name}/toggle —— 切换用户技能启停状态
         if (segments.length === 3 && segments[2] === 'toggle' && method === 'PUT') {
           if (typeof this.userSkillStore?.toggleSkill !== 'function') {
@@ -4175,15 +4816,61 @@ class OafServerService extends Service {
       },
       config_dir: this.ctx?.oafLoader?.configDir || this.ctx?.oafLoader?.config?.configDir || process.env.AGENT_CONFIG_DIR || '/config',
       storage_dir: process.env.FILE_STORAGE_LOCAL_DIR || process.env.OAF_FILES_DIR || '/data/files',
+      openViking: {
+        provider: this.openVikingConfig?.provider ?? 'local',
+        enabled: Boolean(this.openVikingClient?.isEnabled?.()),
+      },
+      fileStorageType: this.fileS3Config?.type ?? 'local',
+      skillStorageType: this.skillS3Config?.type ?? 'local',
     });
+  }
+
+  /** 构建完整技能视图对象数组（与 /debug/config/oaf 及前端 skills.js 契约对齐）。 */
+  buildSkillsView(disabledSet = null) {
+    const fm = this.ctx?.oafLoader?.frontmatter ?? {};
+    const disabled = disabledSet instanceof Set ? disabledSet : new Set();
+    const rawSkills = Array.isArray(this.ctx?.oafLoader?.skills)
+      ? this.ctx.oafLoader.skills
+      : (Array.isArray(fm.skills) ? fm.skills : []);
+    return rawSkills
+      .map((s) => {
+        if (typeof s === 'string') {
+          const name = s.trim();
+          if (!name) return null;
+          return {
+            name,
+            description: '',
+            displayName: '',
+            version: '',
+            source: 'local',
+            required: false,
+            dynamic: false,
+            declaredButMissing: false,
+            enabled: !disabled.has(name),
+          };
+        }
+        const name = String(s?.name ?? '').trim();
+        if (!name) return null;
+        const source = s?.source ? String(s.source) : (s?.dynamic ? 'local-dynamic' : 'local');
+        const dynamic = source === 'local-dynamic' || Boolean(s?.dynamic);
+        return {
+          name,
+          description: String(s?.description ?? ''),
+          displayName: String(s?.displayName ?? ''),
+          version: String(s?.version ?? ''),
+          source,
+          required: Boolean(s?.required ?? false),
+          dynamic,
+          declaredButMissing: Boolean(s?.declaredButMissing ?? false),
+          enabled: s?.enabled === false ? false : !disabled.has(name),
+        };
+      })
+      .filter(Boolean);
   }
 
   /** GET /debug/config/oaf：OAF 配置（AGENTS.md frontmatter + 动态技能目录）。 */
   handleDebugConfigOaf(_req, res) {
     const fm = this.ctx?.oafLoader?.frontmatter ?? {};
-    const skills = Array.isArray(this.ctx?.oafLoader?.skills)
-      ? this.ctx.oafLoader.skills.map((s) => (typeof s === 'string' ? s : s?.name)).filter(Boolean)
-      : (Array.isArray(fm.skills) ? fm.skills : []);
     const mcpServers = (this.ctx?.oafLoader?.mcpServers ?? fm.mcpServers ?? []).map((m) => ({
       vendor: m?.vendor ?? '',
       server: m?.server ?? '',
@@ -4206,9 +4893,9 @@ class OafServerService extends Service {
     const runtimeConfig = rc ? {
       temperature: rc.temperature ?? null,
       maxTokens: rc.maxTokens ?? rc.max_tokens ?? null,
-      requireConfirmation: Boolean(fm.config?.require_confirmation ?? fm.runtimeConfig?.requireConfirmation),
+      requireConfirmation: Boolean(rc.requireConfirmation ?? rc.require_confirmation ?? false),
     } : null;
-    return sendJson(res, 200, {
+    const send = (disabled) => sendJson(res, 200, {
       name: fm.name ?? this.config.name ?? this.config.agentName ?? '',
       vendorKey: fm.vendorKey ?? '',
       agentKey: fm.agentKey ?? '',
@@ -4220,12 +4907,16 @@ class OafServerService extends Service {
       tags: Array.isArray(fm.tags) ? fm.tags : [],
       tools: Array.isArray(fm.tools) ? fm.tools : [],
       deniedTools: Array.isArray(fm.deniedTools) ? fm.deniedTools : [],
-      skills,
+      skills: this.buildSkillsView(disabled),
       mcpServers,
       subAgents,
       model,
       runtimeConfig,
     });
+    if (this.skillStateStore) {
+      return this.skillStateStore.disabledSet().catch(() => new Set()).then(send);
+    }
+    return send(new Set());
   }
 
   /** GET /debug/database/status：数据库连接状态 + 核心表行数统计 + 连接池状态。 */
@@ -4881,8 +5572,16 @@ class OafServerService extends Service {
     for (const fileId of fileIds) {
       const [rows] = await this.pool.query('SELECT file_name, mime_type, storage_type, storage_key FROM file_asset WHERE id = ?', [String(fileId)]);
       const row = rows[0];
-      if (!row || row.storage_type !== 'local') continue;
-      const bytes = readFileSync(path.join(root, row.storage_key));
+      if (!row || (row.storage_type !== 'local' && row.storage_type !== 's3')) continue;
+      let bytes;
+      if (row.storage_type === 's3') {
+        if (!this.fileS3Client) continue;
+        const obj = await this.fileS3Client.getObject(row.storage_key).catch(() => null);
+        if (!obj) continue;
+        bytes = obj.buffer;
+      } else {
+        bytes = readFileSync(path.join(root, row.storage_key));
+      }
       if (/^image\//.test(row.mime_type)) {
         // F2：图片走 attachment 管线（ImageBlock → 请求投影 image_url/data URL）
         try {
@@ -4905,7 +5604,11 @@ class OafServerService extends Service {
         while (existsSync(path.join(destDir, `${stem}_${n}${ext}`))) n += 1;
         destName = `${stem}_${n}${ext}`;
       }
-      copyFileSync(path.join(root, row.storage_key), path.join(destDir, destName));
+      if (row.storage_type === 's3') {
+        writeFileSync(path.join(destDir, destName), bytes);
+      } else {
+        copyFileSync(path.join(root, row.storage_key), path.join(destDir, destName));
+      }
       injected.push(`uploads/${destName}`);
     }
     return { injected, imageContent };
@@ -5417,17 +6120,79 @@ class OafServerService extends Service {
   /** 挂起不在本副本存活（实例重启后残留的 confirm_context 行）：无法恢复执行，按上下文失效处理。 */
   static CONFIRM_CONTEXT_EXPIRED = 'confirm_context_not_found: Session not found or confirm context expired';
 
+  /** 远程确认判断与转发（confirmKey 以 remote: 开头或 remote_task 非空时经 RemoteConfirmBridge 续跑并更新登记）。 */
+  async forwardRemoteConfirmIfNeeded(sessionId, body, verdict) {
+    const confirmKey = String(body?.confirm_key ?? body?.confirmKey ?? verdict?.confirmKey ?? verdict?.row?.confirm_key ?? '');
+    const rawRemoteTask = verdict?.remoteTask ?? body?.remote_task ?? body?.remoteTask ?? null;
+    let remoteTask = null;
+    if (rawRemoteTask != null && rawRemoteTask !== '') {
+      if (typeof rawRemoteTask === 'object') {
+        remoteTask = rawRemoteTask;
+      } else {
+        try { remoteTask = JSON.parse(String(rawRemoteTask)); } catch { remoteTask = { raw: String(rawRemoteTask) }; }
+      }
+    }
+    const isRemote = confirmKey.startsWith('remote:') || remoteTask != null;
+    if (!isRemote) return null;
+
+    const taskId = String(
+      remoteTask?.taskId
+      ?? remoteTask?.task_id
+      ?? (confirmKey.startsWith('remote:') ? confirmKey.slice('remote:'.length) : '')
+      ?? '',
+    ).trim();
+    let endpoint = remoteTask?.endpoint ? String(remoteTask.endpoint).trim() : '';
+    if (!endpoint && this.remoteTaskRegistry && taskId) {
+      endpoint = (await this.remoteTaskRegistry.findEndpoint(sessionId, taskId).catch(() => null)) ?? '';
+    }
+    if (!this.remoteConfirmBridge) {
+      throw new Error('remote_confirm_bridge_unavailable');
+    }
+    const result = await this.remoteConfirmBridge.resumeRemoteTask({
+      endpoint,
+      taskId,
+      decision: verdict.decision,
+      decisions: body?.results,
+    });
+    if (this.remoteTaskRegistry && taskId) {
+      await this.remoteTaskRegistry.updateStatus(sessionId, taskId, STATUS_TERMINAL).catch(() => {});
+    }
+    return { taskId, endpoint, result };
+  }
+
   /** POST /threads/{sid}/confirm —— 同步确认：等 turn 收敛，返回最终回复。 */
   async handleConfirmSync(req, res, sessionId) {
-    if (!(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
     let body;
     try {
       body = await readJson(req);
     } catch (err) {
       return sendHttpError(res, err);
     }
-    const verdict = await this.consumeConfirm(sessionId, body.results);
+    const reqConfirmKey = body.confirm_key ?? body.confirmKey ?? null;
+    const verdict = await this.consumeConfirm(sessionId, body.results, { confirmKey: reqConfirmKey });
     if (verdict.error) return sendJson(res, verdict.status, { error: verdict.error });
+    try {
+      const forwarded = await this.forwardRemoteConfirmIfNeeded(sessionId, body, verdict);
+      if (forwarded) {
+        const respBody = forwarded.result?.body;
+        const responseText = typeof respBody === 'string'
+          ? respBody
+          : (typeof respBody?.response === 'string' ? respBody.response : '');
+        return sendJson(res, 200, {
+          response: responseText,
+          thread_id: sessionId,
+          remote: true,
+          task_id: forwarded.taskId,
+          status: forwarded.result?.status ?? 200,
+        });
+      }
+    } catch (err) {
+      return sendJson(res, err?.status || 502, {
+        error: 'remote_confirm_failed',
+        message: err?.message ?? String(err),
+      });
+    }
     const rt = this.runtimeOf(sessionId);
     if (!rt.asking) {
       // 挂起不在本副本（多副本）：决策写 Redis 中继，执行副本轮询消费后本地恢复（AF 的
@@ -5454,7 +6219,7 @@ class OafServerService extends Service {
 
   /** POST /threads/{sid}/confirm-stream —— 流式确认：恢复段的帧实时下发。 */
   async handleConfirmStream(req, res, sessionId) {
-    if (!(await this.ownedBy(sessionId, req))) {
+    if (this.pool && !(await this.ownedBy(sessionId, req))) {
       // 错误先于任何 SSE 帧写出（AF 走 ResponseStatusException → request_rejected）
       throw requestRejected(404, `Session '${sessionId}' not found`);
     }
@@ -5470,11 +6235,31 @@ class OafServerService extends Service {
       writer.detach();
       rt.writers.delete(writer);
     });
-    const verdict = await this.consumeConfirm(sessionId, body.results);
+    const reqConfirmKey = body.confirm_key ?? body.confirmKey ?? null;
+    const verdict = await this.consumeConfirm(sessionId, body.results, { confirmKey: reqConfirmKey });
     if (verdict.error) {
       writer.control(controlFrames.error(verdict.error === 'confirm_already_consumed'
         ? `confirm_already_consumed: session '${sessionId}' 的确认上下文已被消费`
         : OafServerService.CONFIRM_CONTEXT_EXPIRED));
+      writer.end();
+      return;
+    }
+    try {
+      const forwarded = await this.forwardRemoteConfirmIfNeeded(sessionId, body, verdict);
+      if (forwarded) {
+        writer.control({
+          type: 'USER_CONFIRM_RESULT',
+          session_id: sessionId,
+          confirmed: verdict.decision === 'approved',
+          remote: true,
+          task_id: forwarded.taskId,
+        });
+        writer.control(controlFrames.done());
+        writer.end();
+        return;
+      }
+    } catch (err) {
+      writer.control(controlFrames.error(err?.message ?? String(err), sessionId));
       writer.end();
       return;
     }
@@ -5485,6 +6270,93 @@ class OafServerService extends Service {
     }
     // 抢锁超时时 writer 已收流；恢复段的帧经 writer 实时下发，turn 终态统一收尾
     await this.resumeTurn(rt, verdict.decision, writer);
+  }
+
+  // ── 浏览器人工接管（Phase 3：/threads/{sid}/browser*）──
+
+  async readOptionalJsonBody(req) {
+    const raw = await readBody(req);
+    const text = raw.toString('utf8').trim();
+    if (!text) return {};
+    return JSON.parse(text);
+  }
+
+  /** GET /threads/{sid}/browser */
+  async handleBrowserStatus(req, res, sessionId) {
+    if (!this.browserConfig?.enabled) return sendNotFound(res, requestPath(req));
+    if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    const status = this.browserManager.getStatus(sessionId);
+    return sendJson(res, 200, status);
+  }
+
+  /** POST /threads/{sid}/browser/takeover */
+  async handleBrowserTakeover(req, res, sessionId) {
+    if (!this.browserConfig?.enabled) return sendNotFound(res, requestPath(req));
+    if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    let body;
+    try {
+      body = await this.readOptionalJsonBody(req);
+    } catch {
+      return sendJson(res, 400, { error: 'invalid_json', message: 'Request body must be valid JSON' });
+    }
+    const userId = headerUserId(req) ?? body.userId ?? body.user_id ?? this.runtimes?.get?.(sessionId)?.userId ?? 'human';
+    const sandboxHost = body.sandboxHost ?? body.sandbox_host
+      ?? this.sandboxWorld?.manager?.bindingOf?.(sessionId)?.host
+      ?? null;
+    const status = this.browserManager.takeover(sessionId, {
+      userId,
+      sandboxHost,
+      sandboxId: body.sandboxId ?? body.sandbox_id ?? null,
+      vncUrl: body.vncUrl ?? body.vnc_url ?? null,
+      reason: body.reason ?? null,
+      trigger: body.trigger ?? 'user',
+    });
+    return sendJson(res, 200, status);
+  }
+
+  /** POST /threads/{sid}/browser/release */
+  async handleBrowserRelease(req, res, sessionId) {
+    if (!this.browserConfig?.enabled) return sendNotFound(res, requestPath(req));
+    if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    let body;
+    try {
+      body = await this.readOptionalJsonBody(req);
+    } catch {
+      return sendJson(res, 400, { error: 'invalid_json', message: 'Request body must be valid JSON' });
+    }
+    const userId = headerUserId(req) ?? body.userId ?? body.user_id;
+    const result = this.browserManager.release(sessionId, userId !== undefined ? { userId } : {});
+    if (result.reason === 'not_owner') {
+      return sendJson(res, 403, { error: 'browser_takeover_not_owner', ...result });
+    }
+    if (String(req.headers?.accept ?? '').includes('text/event-stream')) {
+      const writer = SseWriter.open(res, 0);
+      writer.control({
+        type: 'browser_released',
+        session_id: sessionId,
+        released: result.released,
+        status: result.status,
+      });
+      writer.control(controlFrames.done());
+      writer.end();
+      return;
+    }
+    return sendJson(res, 200, result);
+  }
+
+  /** POST /threads/{sid}/browser/vnc-ticket */
+  async handleBrowserVncTicket(req, res, sessionId) {
+    if (!this.browserConfig?.enabled) return sendNotFound(res, requestPath(req));
+    if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    let body;
+    try {
+      body = await this.readOptionalJsonBody(req);
+    } catch {
+      return sendJson(res, 400, { error: 'invalid_json', message: 'Request body must be valid JSON' });
+    }
+    const userId = headerUserId(req) ?? body.userId ?? body.user_id ?? this.runtimes?.get?.(sessionId)?.userId ?? null;
+    const ticket = this.browserManager.createVncTicket(sessionId, { userId });
+    return sendJson(res, 200, ticket);
   }
 
   // ── 文件（C12）──
@@ -5568,14 +6440,20 @@ class OafServerService extends Service {
       }
     }
     const id = randomUUID();
-    const root = resolveFileStorageDir();
-    mkdirSync(root, { recursive: true });
     const storageKey = `${id}${fileName.replace(/[^\w.-]/g, '_')}`;
-    writeFileSync(path.join(root, storageKey), content);
+    let storageType = 'local';
+    if (this.fileS3Config?.type === 's3' && this.fileS3Client) {
+      await this.fileS3Client.putObject(storageKey, content, { contentType: mime || 'application/octet-stream' });
+      storageType = 's3';
+    } else {
+      const root = resolveFileStorageDir();
+      mkdirSync(root, { recursive: true });
+      writeFileSync(path.join(root, storageKey), content);
+    }
     await this.pool.query(
       `INSERT INTO file_asset (id, user_key, session_id, file_name, mime_type, size, storage_type, storage_key, origin, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'local', ?, 'upload', ?)`,
-      [id, effectiveUser, sessionId, fileName, mime, content.length, storageKey, sandboxPending ? 'pending' : 'injected'],
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'upload', ?)`,
+      [id, effectiveUser, sessionId, fileName, mime, content.length, storageType, storageKey, sandboxPending ? 'pending' : 'injected'],
     );
     this.json(res, 200, { file_id: id, file_name: fileName, mime_type: mime, size: content.length });
   }
@@ -5619,6 +6497,51 @@ class OafServerService extends Service {
     const row = rows[0];
     if (!row) return this.empty(res, 404);
     if (row.storage_type === 'external') return this.proxyExternalDownload(req, res, row, inline);
+    if (row.storage_type === 's3') {
+      if (!this.fileS3Client) {
+        console.warn(`download: S3 client not configured for file ${fileId}`);
+        return this.empty(res, 502);
+      }
+      let obj;
+      try {
+        obj = await this.fileS3Client.getObject(row.storage_key);
+      } catch (err) {
+        console.warn(`download: S3 getObject failed for file ${fileId}: ${err?.message ?? err}`);
+        return this.empty(res, 502);
+      }
+      if (!obj) {
+        console.warn(`download: S3 object missing for file ${fileId}`);
+        return this.empty(res, 502);
+      }
+      const buf = obj.buffer;
+      const totalSize = buf.length;
+      const mime = !isJavaBlank(row.mime_type) ? row.mime_type : (obj.contentType || 'application/octet-stream');
+      const forceInline = inline === 1 && isInlinePreviewable(mime);
+      const headers = {
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Content-Disposition': `${forceInline ? 'inline' : 'attachment'}; filename*=UTF-8''${javaUrlEncode(row.file_name)}`,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (forceInline && needsCspSandbox(mime)) headers['Content-Security-Policy'] = 'sandbox';
+      const rangeHeader = req.headers.range;
+      if (rangeHeader != null && !isJavaBlank(rangeHeader)) {
+        const outcome = evaluateSingleByteRange(rangeHeader, totalSize);
+        if (outcome.status === 'UNSATISFIABLE') {
+          return this.empty(res, 416, { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${totalSize}` });
+        }
+        if (outcome.status === 'VALID') {
+          const slice = buf.subarray(outcome.start, outcome.end + 1);
+          headers['Content-Length'] = slice.length;
+          headers['Content-Range'] = `bytes ${outcome.start}-${outcome.end}/${totalSize}`;
+          res.writeHead(206, headers);
+          return res.end(slice);
+        }
+      }
+      headers['Content-Length'] = totalSize;
+      res.writeHead(200, headers);
+      return res.end(buf);
+    }
     const file = path.join(resolveFileStorageDir(), row.storage_key);
     const { statSync, createReadStream } = await import('node:fs');
     try {

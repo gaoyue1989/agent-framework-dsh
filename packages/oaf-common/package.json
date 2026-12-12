@@ -7,11 +7,13 @@
   "exports": {
     ".": "./lib/index.js",
     "./resp": "./lib/resp.js",
+    "./table-prefix": "./lib/table-prefix.js",
     "./package.json": "./package.json"
   },
   "files": [
     "lib/index.js",
-    "lib/resp.js"
+    "lib/resp.js",
+    "lib/table-prefix.js"
   ],
   "license": "MIT",
   "dependencies": {
