@@ -16,6 +16,7 @@
     "./monitor": "./lib/monitor.js",
     "./package.json": "./package.json",
     "./stage-progress": "./lib/stage-progress.js",
+    "./structured-output": "./lib/structured-output.js",
     "./time": "./lib/time.js",
     "./tool-summary": "./lib/tool-summary.js",
     "./zip-writer": "./lib/zip-writer.js"

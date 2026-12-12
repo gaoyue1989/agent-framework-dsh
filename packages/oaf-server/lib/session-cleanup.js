@@ -20,6 +20,7 @@ const MINUTE_MS = 60_000;
 /** AgentScope SessionManager 的默认会话 TTL：30 天 */
 export const DEFAULT_SESSION_RETENTION_DAYS = 30;
 export const DEFAULT_AUDIT_RETENTION_DAYS = 30;
+export const DEFAULT_GUARD_LOG_RETENTION_DAYS = 14;
 export const DELETE_BATCH_SIZE = 1000;
 export const MAX_BATCHES_PER_RUN = 200;
 /** 停止请求孤儿行的保留窗：属主崩溃未收尾的行超过 1 天即清 */
@@ -64,11 +65,14 @@ export function cleanupConfigFromEnv(env = process.env) {
  */
 export class SessionCleanupService {
   constructor({
-    pool, audit = null, runtimes = new Map(), config = cleanupConfigFromEnv(), hooks = {}, deleteStops = null,
+    pool, audit = null, guardJudgeLogStore = null, guardLogRetentionDays = null,
+    runtimes = new Map(), config = cleanupConfigFromEnv(), hooks = {}, deleteStops = null,
     log = console, now = () => Date.now(),
   } = {}) {
     this.pool = pool;
     this.audit = audit;
+    this.guardJudgeLogStore = guardJudgeLogStore;
+    this.guardLogRetentionDays = guardLogRetentionDays;
     this.runtimes = runtimes;
     this.config = config;
     this.hooks = hooks;
@@ -222,6 +226,10 @@ export class SessionCleanupService {
     await this.step('turn intent', () => this.deleteExpiredTurnIntents());
     await this.step('turn stop', () => this.deleteStaleTurnStops(now));
     await this.step('tool audit', () => this.audit?.deleteBefore(new Date(now - c.auditRetentionDays * DAY_MS)));
+    if (this.guardJudgeLogStore) {
+      const guardDays = this.guardLogRetentionDays ?? this.guardJudgeLogStore.retentionDays ?? DEFAULT_GUARD_LOG_RETENTION_DAYS;
+      await this.step('guard judge log', () => this.guardJudgeLogStore.deleteBefore(new Date(now - guardDays * DAY_MS)));
+    }
     // 3. 会话保留期
     const counts = { state: 0, fs: 0, message: 0, uiContext: 0, sessionFiles: 0, userMapping: 0 };
     if (this.sessionRetentionDays() > 0) {

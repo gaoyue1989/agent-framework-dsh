@@ -70,3 +70,19 @@ export function internalError() {
 export function toHttpError(err) {
   return err instanceof HttpError ? err : internalError();
 }
+
+/**
+ * 上传大小超限错误信封（对齐 agent-manager 上游 1950a9fb）：
+ * 区分单文件大小超限与单次请求总大小超限。
+ * @param {number | string} limitMb 上限（MB）
+ * @param {{ isRequestLimit?: boolean }} [opts]
+ * @returns {{ error: 'file_too_large', message: string }}
+ */
+export function fileTooLargeError(limitMb, { isRequestLimit = false } = {}) {
+  return {
+    error: 'file_too_large',
+    message: isRequestLimit
+      ? `上传总大小超过限制（单次请求上限 ${limitMb}MB），请分批上传或压缩后重试`
+      : `上传文件大小超过限制（单文件上限 ${limitMb}MB），请压缩后重试`,
+  };
+}

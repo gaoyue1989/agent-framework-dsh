@@ -182,7 +182,7 @@ export function applyDirectReturns(messages, directReturns, source = {}) {
  * - directReturns：本会话的直返留痕（applyDirectReturns）；历史思维块按 AF 口径剥离（stripHistoricalThinking）。
  * toolHistory 一并清掉——它记录的是 dsh 自己的工具变更历史，与改写后的工具集无关。
  */
-export function projectRequest(options, { systemText = null, tools, cleanAssistantText = null, names = null, directReturns = null } = {}) {
+export function projectRequest(options, { systemText = null, tools, cleanAssistantText = null, names = null, directReturns = null, outputSchema = null } = {}) {
   const messages = [];
   let hasSystem = false;
   for (const message of options.messages ?? []) {
@@ -219,6 +219,9 @@ export function projectRequest(options, { systemText = null, tools, cleanAssista
   delete out.system;
   if (names && names.user != null) {
     out.oafNames = { system: 'system', user: String(names.user), ...(names.assistant == null ? {} : { assistant: String(names.assistant) }) };
+  }
+  if (outputSchema != null) {
+    out.outputSchema = outputSchema;
   }
   return out;
 }

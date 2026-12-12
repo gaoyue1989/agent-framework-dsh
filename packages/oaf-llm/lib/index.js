@@ -7,6 +7,7 @@
  *   LLM_PROVIDER                                  推理参数方言：openai（缺省）/ vllm|sglang / glm / deepseek
  *   LLM_TEMPERATURE / LLM_MAX_TOKENS              模型级采样缺省（调用方显式给的优先）
  *   LLM_FREQUENCY_PENALTY / LLM_REASONING_EFFORT / LLM_ENABLE_THINKING / LLM_CONTEXT_LENGTH
+ *   LLM_STRUCTURED_OUTPUT_MODE                    结构化输出模式：always / without_tools（缺省）/ off
  *   LLM_TIMEOUT                                   流内空闲超时（秒）
  *   AGENT_HTTP_READ_TIMEOUT_SECONDS               等响应头的超时（秒）
  *
@@ -14,6 +15,7 @@
  */
 import { Service } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
+import { resolveStructuredOutputMode } from '@oaf/oaf-contract/structured-output';
 import { AfOpenAiAdapter } from './adapter.js';
 
 export const name = 'oaf-llm';
@@ -97,6 +99,7 @@ export function managedRouteFromConfig(routeName, cfg) {
     temperature: Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : 0.3,
     maxTokens: Number(cfg.maxTokens) > 0 ? Number(cfg.maxTokens) : 16384,
     dialect: provider,
+    structuredOutputMode: resolveStructuredOutputMode(cfg.structuredOutputMode),
     ...dialectOf(provider, {
       effort: String(cfg.reasoningEffort ?? '').trim(),
       enableThinking: cfg.enableThinking === true,
@@ -127,6 +130,7 @@ export function systemRouteFromEnv(provider, env = process.env) {
     temperature: finiteNumber(env.LLM_TEMPERATURE, 0.3),
     maxTokens: positiveInt(env.LLM_MAX_TOKENS, 16384),
     dialect: String(env.LLM_PROVIDER ?? '').trim().toLowerCase() || 'openai',
+    structuredOutputMode: resolveStructuredOutputMode(env.LLM_STRUCTURED_OUTPUT_MODE),
     ...dialectFromEnv(env),
     timeouts: {
       headersMs: positiveInt(env.AGENT_HTTP_READ_TIMEOUT_SECONDS, 180) * 1000,

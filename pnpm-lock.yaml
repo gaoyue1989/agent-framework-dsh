@@ -47,6 +47,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: ~3.18.4
         version: 3.18.4
+      '@oaf/oaf-contract':
+        specifier: workspace:*
+        version: link:../oaf-contract
 
   packages/oaf-loader:
     dependencies:

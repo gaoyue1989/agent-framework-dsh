@@ -4,6 +4,9 @@
   "description": "OAF 包加载插件（M1 前置最小版）：AGENTS.md frontmatter → 系统提示词段 + mcp-configs → dsh-mcp-client 挂载 + ask 工具 M0 安全降级（deny）",
   "type": "module",
   "main": "lib/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./mcp-headers": "./lib/mcp-headers.js",

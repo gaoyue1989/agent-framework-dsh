@@ -529,31 +529,108 @@ export const stripUploadHints = (text) => {
 
 /** 遮掩标记（与前端 maskInput 的展示文案一致）。 */
 const MASKED = '••••••（已遮掩）';
-const MASK_BOUNDARY_PADDING = 256;
-// 键值形态：有界键名（防超长无分隔符 base64 触发回溯 ReDoS）+ 分隔符 + 可选引号 + 值（≥8 位凭据字符集）+ 可选引号
-const SENSITIVE_KV = /(?<![A-Za-z0-9_])(["'\w-]{0,48}(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key|密钥|密码)["'\w-]{0,48}\s*[:：=]\s*)(["']?)([A-Za-z0-9_\-./+=]{8,})(["']?)/gi;
-const PLATFORM_TOKEN = /tp-[A-Za-z0-9]{16,}/g;
-const BEARER_TOKEN = /(bearer\s+)[A-Za-z0-9._\-]{16,}/gi;
+const SENSITIVE_KEY_WORD = /(?:password|passwd|pwd|secret|token|credential|authorization|api[_-]?key|access[_-]?key|private[_-]?key|密钥|密码)/i;
+
+const isAsciiAlphaNum = (code) =>
+  (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57);
+const isDigit = (code) => code >= 48 && code <= 57;
+const isWhitespace = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || /\s/.test(ch);
+const isSensitiveKeyChar = (code) =>
+  isAsciiAlphaNum(code) || code === 95 || code === 45 || code === 34 || code === 39 || (code >= 0x4e00 && code <= 0x9fff);
+const isSensitiveValueChar = (code) =>
+  isAsciiAlphaNum(code) || code === 95 || code === 45 || code === 46 || code === 47 || code === 43 || code === 61;
+const isBearerValueChar = (code) =>
+  isAsciiAlphaNum(code) || code === 46 || code === 95 || code === 45;
+
+/**
+ * 单遍 O(n) 字符扫描脱敏（AF StateDataParser.maskSensitiveTextInternal，commit 2519a3db）：
+ * - 支持任意长度敏感键名（消除回溯 ReDoS）；
+ * - 识别 `tp-[A-Za-z0-9]{16,}` 与 `Bearer <16+>`；
+ * - maxChars > 0 时严格按输出边界截断且不在窗口边缘泄露明文凭据。
+ */
+function maskSensitiveTextInternal(text, maxChars) {
+  if (!text) return text;
+  const s = String(text);
+  const n = s.length;
+  let out = '';
+  let lastCopied = 0;
+  let i = 0;
+
+  while (i < n) {
+    if (maxChars > 0 && out.length + (i - lastCopied) >= maxChars) {
+      const need = maxChars - out.length;
+      if (need > 0) out += s.slice(lastCopied, lastCopied + need);
+      return out;
+    }
+    const c = s[i];
+    if (c === ':' || c === '：' || c === '=') {
+      let keyEnd = i;
+      while (keyEnd > lastCopied && isWhitespace(s[keyEnd - 1])) keyEnd -= 1;
+      let keyStart = keyEnd;
+      while (keyStart > lastCopied && isSensitiveKeyChar(s.charCodeAt(keyStart - 1))) keyStart -= 1;
+      if (keyStart < keyEnd && SENSITIVE_KEY_WORD.test(s.slice(keyStart, keyEnd))) {
+        let valPrefixEnd = i + 1;
+        while (valPrefixEnd < n && isWhitespace(s[valPrefixEnd])) valPrefixEnd += 1;
+        let valStart = valPrefixEnd;
+        if (valStart < n && (s[valStart] === '"' || s[valStart] === "'")) valStart += 1;
+        let valEnd = valStart;
+        let allDigits = true;
+        while (valEnd < n && isSensitiveValueChar(s.charCodeAt(valEnd))) {
+          if (!isDigit(s.charCodeAt(valEnd))) allDigits = false;
+          valEnd += 1;
+        }
+        if (valEnd - valStart >= 8 && !allDigits) {
+          let afterVal = valEnd;
+          if (afterVal < n && (s[afterVal] === '"' || s[afterVal] === "'")) afterVal += 1;
+          out += s.slice(lastCopied, valPrefixEnd) + MASKED;
+          lastCopied = afterVal;
+          i = afterVal;
+          if (maxChars > 0 && out.length >= maxChars) return out.slice(0, maxChars);
+          continue;
+        }
+      }
+    }
+    if (c === 't' && i + 18 < n && s[i + 1] === 'p' && s[i + 2] === '-') {
+      let end = i + 3;
+      while (end < n && isAsciiAlphaNum(s.charCodeAt(end))) end += 1;
+      if (end - (i + 3) >= 16) {
+        out += s.slice(lastCopied, i) + MASKED;
+        lastCopied = end;
+        i = end;
+        if (maxChars > 0 && out.length >= maxChars) return out.slice(0, maxChars);
+        continue;
+      }
+    }
+    if ((c === 'b' || c === 'B') && i + 22 < n && s.slice(i, i + 6).toLowerCase() === 'bearer') {
+      let wsEnd = i + 6;
+      while (wsEnd < n && isWhitespace(s[wsEnd])) wsEnd += 1;
+      if (wsEnd > i + 6) {
+        let tokEnd = wsEnd;
+        while (tokEnd < n && isBearerValueChar(s.charCodeAt(tokEnd))) tokEnd += 1;
+        if (tokEnd - wsEnd >= 16) {
+          out += s.slice(lastCopied, wsEnd) + MASKED;
+          lastCopied = tokEnd;
+          i = tokEnd;
+          if (maxChars > 0 && out.length >= maxChars) return out.slice(0, maxChars);
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+
+  out += s.slice(lastCopied, n);
+  return maxChars > 0 && out.length > maxChars ? out.slice(0, maxChars) : out;
+}
 
 /** 工具结果文本里的敏感值遮掩（密钥键值对、平台 token、Bearer 凭据）；纯数字值不遮（用量统计）。 */
 export function maskSensitiveText(text) {
-  if (!text) return text;
-  return String(text)
-    .replace(SENSITIVE_KV, (whole, key, _q1, value) => (/^\d+$/.test(value) ? whole : `${key}${MASKED}`))
-    .replace(PLATFORM_TOKEN, MASKED)
-    .replace(BEARER_TOKEN, (whole, prefix) => `${prefix}${MASKED}`);
+  return maskSensitiveTextInternal(text, 0);
 }
 
-/** 先按 maxChars + padding 预截断再脱敏，最后裁回 maxChars（AF StateDataParser.maskSensitiveTextBounded）。 */
+/** 单遍有界脱敏：输出严格不超过 maxChars 且不在截断边界泄露敏感值（AF StateDataParser.maskSensitiveTextBounded）。 */
 export function maskSensitiveTextBounded(text, maxChars) {
-  if (!text) return text;
-  const s = String(text);
-  if (!(maxChars > 0)) return maskSensitiveText(s);
-  const windowText = s.length > maxChars + MASK_BOUNDARY_PADDING
-    ? s.slice(0, maxChars + MASK_BOUNDARY_PADDING)
-    : s;
-  const masked = maskSensitiveText(windowText);
-  return masked.length > maxChars ? masked.slice(0, maxChars) : masked;
+  return maskSensitiveTextInternal(text, maxChars > 0 ? maxChars : 0);
 }
 
 /** confirm_context 行 → history 的 pendingConfirm 视图（content 为挂起时的原始参数 JSON，供恢复执行回填）。 */

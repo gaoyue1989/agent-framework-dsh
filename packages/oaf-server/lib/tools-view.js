@@ -25,6 +25,7 @@ export const SESSION_TOOLS_HINT = "Pass these names (bare) in chat/A2A 'tools'; 
  * @param {string[]|null} [p.whitelist] `?tools=` 白名单（裸名 / 全名；null = 不过滤）
  */
 export function buildToolsView({ registryNames, mcpServers, mcpSchemaOf, internalTools, sdkVisible, includeInternal, whitelist = null }) {
+  const allowSet = whitelist == null ? null : (whitelist instanceof Set ? whitelist : new Set(whitelist));
   const tools = [];
   const sessionNames = new Set();
   for (const meta of mcpServers) {
@@ -35,7 +36,7 @@ export function buildToolsView({ registryNames, mcpServers, mcpSchemaOf, interna
       if (meta.activeMcp?.get(raw) === false) continue;
       const appOnly = meta.appOnlyAll || meta.appOnlySet.has(raw);
       // app_only 工具不注册 Toolkit、不可传入 tools 字段 → 预览恒保留
-      if (whitelist == null || whitelist.includes(raw) || appOnly) {
+      if (allowSet == null || allowSet.has(raw) || allowSet.has(qualified) || appOnly) {
         const item = {
           name: raw,
           fullName: qualified,
@@ -57,7 +58,7 @@ export function buildToolsView({ registryNames, mcpServers, mcpSchemaOf, interna
   let sdkInternal = [];
   if (includeInternal) {
     for (const name of internalTools) {
-      if (whitelist != null && !whitelist.includes(name)) continue;
+      if (allowSet != null && !allowSet.has(name)) continue;
       tools.push({ declared: false, category: 'internal', source: 'builtin', name, sessionControllable: true });
       internalCount += 1;
     }

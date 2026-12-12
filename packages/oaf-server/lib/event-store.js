@@ -145,13 +145,13 @@ export class RedisEventLog {
         if (!isBlank(e.replyId)) firstSeq.set(e.replyId, Math.min(firstSeq.get(e.replyId) ?? Infinity, e.seq));
       }
       for (const [replyId, seq] of firstSeq) cmds.push(['ZADD', replies, 'NX', String(seq), replyId]);
-      cmds.push(['EXPIRE', replies, ttl]);
+      if (ttlSeconds > 0) cmds.push(['EXPIRE', replies, ttl]);
       for (const e of entries) {
         const body = [FIELD.TYPE, e.type, FIELD.REPLY, e.replyId ?? '', FIELD.PAYLOAD, e.payload];
         if (!isBlank(e.aguiPayload)) body.push(FIELD.AGUI, e.aguiPayload);
         cmds.push(['XADD', events, 'MAXLEN', '~', String(this.maxLenPerStream), `${e.seq}-0`, ...body]);
       }
-      cmds.push(['EXPIRE', events, ttl], ['EXPIRE', replies, ttl]);
+      if (ttlSeconds > 0) cmds.push(['EXPIRE', events, ttl], ['EXPIRE', replies, ttl]);
       for (const reply of await this.conn.pipeline(cmds)) await reply;
       return entries.length;
     } catch (err) {
@@ -229,7 +229,7 @@ export class RedisEventLog {
     const replies = this.repliesKey(sessionId);
     const cmds = [];
     for (const [replyId, seq] of firstSeq) cmds.push(['ZADD', replies, String(seq), replyId]);
-    cmds.push(['EXPIRE', replies, String(ttlSeconds)]);
+    if (ttlSeconds > 0) cmds.push(['EXPIRE', replies, String(ttlSeconds)]);
     for (const reply of await this.conn.pipeline(cmds)) await reply;
     return firstSeq.size;
   }
@@ -265,8 +265,9 @@ export class SessionEventStore {
     this.log = log;
   }
 
-  /** TTL（秒）：留存由 Redis key TTL 承担 */
+  /** TTL（秒）：留存由 Redis key TTL 承担；retentionDays <= 0 时返回 0（不设 EXPIRE） */
   ttlSeconds() {
+    if (this.retentionDays <= 0) return 0;
     return Math.max(1, this.retentionDays * SECONDS_PER_DAY);
   }
 

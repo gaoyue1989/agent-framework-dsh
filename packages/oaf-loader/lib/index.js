@@ -14,6 +14,7 @@ import yaml from 'js-yaml';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import * as McpClient from '@deepseek-ai/dsh-mcp-client';
 import { parseUserHeaderRule } from './mcp-headers.js';
+import { registerMcpCompatUrl } from './mcp-fetch-compat.js';
 import {
   scanConfigFingerprint,
   fingerprintsEqual,
@@ -22,6 +23,9 @@ import {
   formatReloadStatus,
   formatReloadResult,
 } from './reload.js';
+
+/** 单个 MCP server 启动挂载默认超时（ms），避免远端挂起阻塞 Pod 就绪。 */
+export const DEFAULT_MCP_STARTUP_TIMEOUT_MS = 15_000;
 
 /** Cordis 插件名（Loader 诊断用）。 */
 export const name = 'oaf-loader';
@@ -378,6 +382,8 @@ class OafLoaderService extends Service {
     configDir: z.string().default('/config'),
     /** dsh-mcp-client failOnStartupError 取反（AF fail-soft 语义）。 */
     mcpRequired: z.boolean().default(false),
+    /** 单个 MCP server 启动挂载超时（ms），避免远端挂起阻塞 Pod 就绪。 */
+    mcpStartupTimeoutMs: z.number().default(DEFAULT_MCP_STARTUP_TIMEOUT_MS),
   });
 
   constructor(ctx, config) {
@@ -410,6 +416,9 @@ class OafLoaderService extends Service {
     this.ctx.effect(() => () => {
       this._disposePrompt();
       this._disposeAliases();
+      for (const rec of this._mcpFibers.values()) {
+        try { rec.unregisterCompat?.(); } catch { /* ignore */ }
+      }
       if (this._pollTimer) {
         clearInterval(this._pollTimer);
         this._pollTimer = null;
@@ -454,7 +463,7 @@ class OafLoaderService extends Service {
           });
           this.mcpMeta.set(clientConfig.serverName, summarizeMcpServer(oafConfig, { activeMcp: loadActiveMcp(join(mcpDir, entry.name)) }));
           try {
-            await this._mountMcpEntry({ serverName: clientConfig.serverName, clientConfig, required: this.config.mcpRequired });
+            await this._mountMcpEntry({ serverName: clientConfig.serverName, oafConfig, clientConfig, required: this.config.mcpRequired });
           } catch (err) {
             this.ctx.logger?.warn?.(`oaf-loader: MCP server "${clientConfig.serverName}" 连接失败（fail-soft 跳过）: ${err?.message ?? err}`);
           }
@@ -508,16 +517,56 @@ class OafLoaderService extends Service {
     this.rawAliases = [];
   }
 
-  async _mountMcpEntry(entry, { failOnStartupError } = {}) {
-    const cfg = { ...entry.clientConfig, failOnStartupError: failOnStartupError ?? entry.required ?? false };
-    const fiber = this.ctx.plugin(McpClient, cfg);
-    try {
-      await fiber;
-    } catch (err) {
-      try { await fiber.dispose?.(); } catch { /* ignore */ }
-      throw err;
+  _resolveMcpStartupTimeoutMs(entry) {
+    const candidates = [
+      entry?.oafConfig?.startup?.timeoutMs,
+      this.config?.mcpStartupTimeoutMs,
+      Number(process.env.OAF_MCP_STARTUP_TIMEOUT_MS),
+      DEFAULT_MCP_STARTUP_TIMEOUT_MS,
+    ];
+    for (const v of candidates) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
     }
-    this._mcpFibers.set(entry.serverName, { fiber, clientConfig: entry.clientConfig, required: Boolean(entry.required) });
+    return DEFAULT_MCP_STARTUP_TIMEOUT_MS;
+  }
+
+  async _mountMcpEntry(entry, { failOnStartupError, startupTimeoutMs } = {}) {
+    const cfg = { ...entry.clientConfig, failOnStartupError: failOnStartupError ?? entry.required ?? false };
+    const unregisterCompat = cfg.transport === 'streamable-http' && cfg.url
+      ? registerMcpCompatUrl(cfg.url)
+      : null;
+    const fiber = this.ctx.plugin(McpClient, cfg);
+    const timeoutMs = startupTimeoutMs ?? this._resolveMcpStartupTimeoutMs(entry);
+    let timer;
+    let timedOut = false;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error(`oaf-loader: MCP server "${entry.serverName}" 启动连接超时（${timeoutMs}ms）`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([fiber, timeoutPromise]);
+    } catch (err) {
+      if (timedOut) {
+        Promise.resolve(fiber).catch(() => {});
+        Promise.resolve(fiber.dispose?.()).catch(() => {});
+      } else {
+        try { await fiber.dispose?.(); } catch { /* ignore */ }
+      }
+      try { unregisterCompat?.(); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    this._mcpFibers.set(entry.serverName, {
+      fiber,
+      clientConfig: entry.clientConfig,
+      oafConfig: entry.oafConfig,
+      required: Boolean(entry.required),
+      unregisterCompat,
+    });
     return fiber;
   }
 
@@ -529,6 +578,8 @@ class OafLoaderService extends Service {
       await rec.fiber.dispose?.();
     } catch (err) {
       this.ctx.logger?.warn?.(`oaf-loader: 释放 MCP server "${serverName}" 失败: ${err?.message ?? err}`);
+    } finally {
+      try { rec.unregisterCompat?.(); } catch { /* ignore */ }
     }
     return true;
   }

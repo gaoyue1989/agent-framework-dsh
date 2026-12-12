@@ -14,6 +14,14 @@ import { inflateRawSync } from 'node:zlib';
 export const MAX_TURN_SYSTEM_PROMPT_LENGTH = 65536;
 export const MAX_BATCH_FILES = 20;
 export const MAX_SKILL_ZIP_BYTES = 20 * 1024 * 1024;
+export const TEMP_ENTRY_PREFIXES = [
+  'skill-batch-',
+  'skill-upload-',
+  's3-skill-rollback-',
+  'skill-zip-check-',
+  'user-skill-validate-',
+];
+export const DEFAULT_TEMP_MAX_AGE_MS = 2 * 3600_000;
 const BUNDLES_DIR = '_bundles';
 const MANIFEST_FILE = '_manifest.json';
 
@@ -45,6 +53,46 @@ export function isReservedSkillName(name) {
 export function skillTempRootDir(workspaceBaseDir) {
   const base = workspaceBaseDir || path.join(os.tmpdir(), 'oaf-dsh-workspaces');
   return path.join(base, 'tmp');
+}
+
+/**
+ * 清理 tmpRoot 下超期的 Skill 临时文件/目录（AF SkillManageService.cleanupStaleTempEntries，commit 1950a9fb）。
+ * 仅清理命中 TEMP_ENTRY_PREFIXES 的条目，返回删除数量。
+ */
+export function cleanupStaleSkillTempEntries(tmpRoot, maxAgeMs = DEFAULT_TEMP_MAX_AGE_MS, { now = Date.now(), log = console } = {}) {
+  if (!tmpRoot) return 0;
+  try {
+    if (!fs.existsSync(tmpRoot) || !fs.statSync(tmpRoot).isDirectory()) return 0;
+  } catch {
+    return 0;
+  }
+  const effectiveMaxAge = maxAgeMs != null ? Number(maxAgeMs) : DEFAULT_TEMP_MAX_AGE_MS;
+  const cutoffMs = now - effectiveMaxAge;
+  let removed = 0;
+  let names;
+  try {
+    names = fs.readdirSync(tmpRoot);
+  } catch (err) {
+    log?.warn?.(`Failed to scan temp root dir ${tmpRoot}: ${err?.message ?? err}`);
+    return 0;
+  }
+  for (const name of names) {
+    if (!TEMP_ENTRY_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
+    const entryPath = path.join(tmpRoot, name);
+    try {
+      const stat = fs.lstatSync(entryPath);
+      if (stat.mtimeMs < cutoffMs) {
+        fs.rmSync(entryPath, { recursive: true, force: true });
+        removed += 1;
+      }
+    } catch (err) {
+      log?.debug?.(`Failed to clean stale temp entry ${entryPath}: ${err?.message ?? err}`);
+    }
+  }
+  if (removed > 0) {
+    log?.info?.(`Cleaned ${removed} stale temp entries under ${tmpRoot}`);
+  }
+  return removed;
 }
 
 /** 从 multipart/form-data 请求体解析所有文件 part（支持多同名字段如 `files`）。 */
@@ -190,6 +238,17 @@ function extractFrontmatterName(content) {
   return val;
 }
 
+function canonicalSkillName(dirPath) {
+  const mdPath = path.join(dirPath, 'SKILL.md');
+  try {
+    if (fs.existsSync(mdPath) && fs.statSync(mdPath).isFile()) {
+      const fmName = extractFrontmatterName(fs.readFileSync(mdPath, 'utf8'));
+      if (fmName) return fmName;
+    }
+  } catch { /* fallback to basename */ }
+  return path.basename(dirPath);
+}
+
 /**
  * 原子批量上传 Skill zip 包（AF SkillManageController.uploadBatch + SkillManageService.uploadSkillsBatch）。
  * @returns {{ok:true, names:string[], count:number, revision:number} | {ok:false, status:number, error:string, message:string}}
@@ -225,6 +284,16 @@ export function processSkillBatchUpload(files, { skillsDir, readOnly = false, tm
   const seenNames = new Set();
 
   try {
+    const existingDirs = (skillsDir && fs.existsSync(skillsDir) && fs.statSync(skillsDir).isDirectory())
+      ? fs.readdirSync(skillsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+        .map((d) => ({
+          dirName: d.name,
+          fullPath: path.resolve(skillsDir, d.name),
+          canonical: canonicalSkillName(path.join(skillsDir, d.name)),
+        }))
+      : [];
+
     for (const file of files) {
       const tmpDir = fs.mkdtempSync(path.join(effectiveTmpRoot, 'skill-batch-'));
       tmpDirs.push(tmpDir);
@@ -255,11 +324,34 @@ export function processSkillBatchUpload(files, { skillsDir, readOnly = false, tm
         return { ok: false, status: 400, error: 'upload_failed', message: `批量上传包含重复的 Skill 名称: ${skillName}` };
       }
       seenNames.add(skillName);
-      entries.push({ skillName, skillRoot: located.skillRoot });
+      const targetFull = skillsDir ? path.resolve(skillsDir, skillName) : '';
+      const dirsToReplace = [];
+      for (const existing of existingDirs) {
+        if (existing.canonical === skillName || existing.fullPath === targetFull) {
+          dirsToReplace.push(existing.dirName);
+        }
+      }
+      entries.push({ canonicalName: skillName, skillName, skillRoot: located.skillRoot, dirsToReplace });
+    }
+
+    for (const entry of entries) {
+      for (const dirName of entry.dirsToReplace) {
+        if (entry.canonicalName !== dirName && seenNames.has(dirName)) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'upload_failed',
+            message: `批量上传存在目录替换冲突: Skill '${entry.canonicalName}' 需要替换目录 '${dirName}'，与同批次中的 Skill 冲突`,
+          };
+        }
+      }
     }
 
     fs.mkdirSync(skillsDir, { recursive: true });
     for (const entry of entries) {
+      for (const dirName of entry.dirsToReplace) {
+        fs.rmSync(path.join(skillsDir, dirName), { recursive: true, force: true });
+      }
       const targetDir = path.join(skillsDir, entry.skillName);
       fs.rmSync(targetDir, { recursive: true, force: true });
       fs.cpSync(entry.skillRoot, targetDir, { recursive: true });

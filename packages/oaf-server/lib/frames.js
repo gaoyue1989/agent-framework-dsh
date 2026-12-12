@@ -485,6 +485,31 @@ function previewFrame(s, callId, toolName, text, state) {
 }
 
 /**
+ * 从助手最终文本中解析 JSON（自动剥离可选的 ```json ... ``` 或 ``` ... ``` 代码围栏）。
+ * 解析失败返回 `{ ok: false, data: null }`。
+ */
+export function parseStructuredOutputJson(text) {
+  if (typeof text !== 'string') return { ok: false, data: null };
+  let trimmed = text.trim();
+  if (trimmed === '') return { ok: false, data: null };
+  const fence = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(trimmed);
+  if (fence) trimmed = fence[1].trim();
+  try {
+    return { ok: true, data: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false, data: null };
+  }
+}
+
+/**
+ * 合成 `structured_output` SSE 帧（AF StructuredEventBridge / db975c5e）：
+ * 仅当本轮配置了 outputSchema 且助手最终文本可解析为合法 JSON 时产出，插在 AGENT_END 之前。
+ */
+export function structuredOutputFrame(s, data) {
+  return syntheticFrame(s, 'structured_output', { data }, { sessionFirst: true });
+}
+
+/**
  * history 读取用的阶段解析（AF StateDataParser）：助手文本剥标签后的干净正文 + 阶段 / 小结；
  * 没有阶段标签却带工具调用时按工具种类兜底。
  * @param {string} text 已存的助手文本

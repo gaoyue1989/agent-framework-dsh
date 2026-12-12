@@ -11,6 +11,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { LlmAdapter, LlmError, assertUsableApiKey, resolveRetryPolicy } from '@deepseek-ai/dsh-llm';
+import { structuredOutputFlags } from '@oaf/oaf-contract/structured-output';
 import { AF_USER_AGENT, OpenAiChunkAssembler, buildChatRequest, buildChatUrl, convertMessages, failureForResponse, sseDataEvents } from './openai-wire.js';
 
 /**
@@ -152,6 +153,21 @@ export class AfOpenAiAdapter extends LlmAdapter {
       const imageUrls = await this.imageUrlsOf(options.messages, signal);
       // glm 兼容层（GLMFormatter）剥离 frequency/presence_penalty（MOD6 方言矩阵）
       const isGlm = route.dialect === 'glm';
+      let responseFormat;
+      if (options.outputSchema != null) {
+        const { nativeStructuredOutput, nativeStructuredOutputWithTools } = structuredOutputFlags(route.structuredOutputMode);
+        const hasTools = Array.isArray(options.tools) && options.tools.length > 0;
+        if (nativeStructuredOutput && (nativeStructuredOutputWithTools || !hasTools)) {
+          responseFormat = {
+            type: 'json_schema',
+            json_schema: {
+              name: 'structured_output',
+              schema: options.outputSchema,
+              strict: true,
+            },
+          };
+        }
+      }
       const body = buildChatRequest({
         model: options.model,
         messages: convertMessages(options.messages ?? [], { names: options.oafNames, imageUrls, system: options.system }),
@@ -162,7 +178,7 @@ export class AfOpenAiAdapter extends LlmAdapter {
         frequencyPenalty: isGlm ? undefined : route.frequencyPenalty,
         reasoningEffort: options.reasoningEffort ?? route.reasoningEffort,
         stop: options.stop,
-      }, { extra: route.extra });
+      }, { extra: route.extra, responseFormat });
       const headers = {
         'Content-Type': 'application/json',
         'User-Agent': this.config.userAgent ?? AF_USER_AGENT,

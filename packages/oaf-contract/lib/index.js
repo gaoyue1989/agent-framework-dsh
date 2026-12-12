@@ -11,3 +11,4 @@ export * from './external-url.js';
 export * from './monitor.js';
 export * from './file-download.js';
 export * from './zip-writer.js';
+export * from './structured-output.js';

@@ -68,7 +68,7 @@ const rowOf = (p) => ({
   id: p[0], name: p[1], provider: p[2], model_id: p[3], base_url: p[4], api_key: p[5],
   temperature: p[6], max_tokens: p[7], timeout_seconds: p[8], enable_thinking: p[9],
   reasoning_effort: p[10] ?? null, frequency_penalty: p[11] ?? null, context_length: p[12],
-  enabled: p[13], is_default: p[14], is_fallback: p[15], created_at: now, updated_at: now,
+  structured_output_mode: p[13], enabled: p[14], is_default: p[15], is_fallback: p[16], created_at: now, updated_at: now,
 });
 /** 托管配置（驼峰，store 的 update/insert 输入形状）。 */
 const cfgOf = (over = {}) => ({

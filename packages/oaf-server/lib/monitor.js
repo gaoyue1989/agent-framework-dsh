@@ -21,7 +21,7 @@ import {
   parseQueryBoundToInstant, parseQueryBoundToUtcSql, qaCsv, qaExportStamp, resolveBusinessSid,
 } from '@oaf/oaf-contract/monitor';
 import { parseStageContent } from '@oaf/oaf-contract/stage-progress';
-import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
+import { formatInstant, formatUtcDateTime, toUtcSql, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { METADATA_STAGE_PROGRESS } from './history-nodes.js';
 import { KIND_MESSAGE, SUMMARY_MESSAGE_NAME, extractContentText, isConfirmResume, isSyntheticReminder, parseMsgNode } from './history-view.js';
 
@@ -657,6 +657,195 @@ export class MonitorService {
     }
     return { messageCounts, turnCounts, errorCounts, pendingSessions };
   }
+
+  /**
+   * Missing-Tool Guard 监控查询（GET /debug/monitor/guard，AF DebugApiController.monitorGuard）：
+   * 缺省 7 天时间窗，最大钳制 30 天（`window_clamped`），支持模型/模式/判别结果/会话/用户过滤与游标分页。
+   */
+  async guard({
+    from = null,
+    to = null,
+    model = null,
+    mode = null,
+    verdict = null,
+    sessionId = null,
+    userId = null,
+    beforeId = null,
+    limit: limitParam = 50,
+    includeSummary = true,
+    includeRequest = false,
+  } = {}) {
+    const rawLimit = limitParam == null ? 50 : Number(limitParam);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 100)) : 50;
+
+    const nowMs = this.now().getTime();
+    let toMsVal = parseQueryBoundToInstant(to, true);
+    if (toMsVal == null) toMsVal = nowMs;
+    let fromMsVal = parseQueryBoundToInstant(from, false);
+    if (fromMsVal == null) fromMsVal = toMsVal - 7 * 86_400_000;
+
+    let windowClamped = false;
+    const minAllowedFrom = toMsVal - 30 * 86_400_000;
+    if (fromMsVal < minAllowedFrom) {
+      fromMsVal = minAllowedFrom;
+      windowClamped = true;
+    }
+
+    const fromUtc = toUtcSql(fromMsVal);
+    const toUtc = toUtcSql(toMsVal);
+    const scope = { userId };
+
+    const result = {
+      connected: true,
+      from: formatInstant(fromMsVal),
+      to: formatInstant(toMsVal),
+      window_clamped: windowClamped,
+    };
+
+    try {
+      await this.withConnection(async (conn) => {
+        if (includeSummary) {
+          const sumParams = [fromUtc, toUtc];
+          const sumSql = [
+            'SELECT COUNT(*) AS total, '
+              + "SUM(CASE WHEN g.verdict = 'MISSING_TOOL_CALL' THEN 1 ELSE 0 END) AS missing_count, "
+              + 'SUM(CASE WHEN g.nudge_triggered = 1 THEN 1 ELSE 0 END) AS nudge_count, '
+              + 'SUM(CASE WHEN g.error_fail_open = 1 THEN 1 ELSE 0 END) AS fail_open_count, '
+              + 'AVG(g.latency_ms) AS avg_latency_ms, '
+              + 'MAX(g.latency_ms) AS max_latency_ms, '
+              + 'SUM(CASE WHEN g.latency_ms < 500 THEN 1 ELSE 0 END) AS lt_500, '
+              + 'SUM(CASE WHEN g.latency_ms >= 500 AND g.latency_ms < 1000 THEN 1 ELSE 0 END) AS b_500_1000, '
+              + 'SUM(CASE WHEN g.latency_ms >= 1000 AND g.latency_ms < 2000 THEN 1 ELSE 0 END) AS b_1000_2000, '
+              + 'SUM(CASE WHEN g.latency_ms >= 2000 THEN 1 ELSE 0 END) AS ge_2000 '
+              + 'FROM guard_judge_log g WHERE g.created_at >= ? AND g.created_at <= ? ',
+          ];
+          appendGuardFilters(sumSql, sumParams, { model, mode, verdict, sessionId, scope });
+          const [sumRows] = await conn.query(sumSql.join(''), sumParams);
+          const summary = {};
+          const first = sumRows[0];
+          if (first) {
+            const total = count(first.total);
+            const missingCount = count(first.missing_count);
+            const nudgeCount = count(first.nudge_count);
+            const failOpenCount = count(first.fail_open_count);
+            summary.total = total;
+            summary.missing_count = missingCount;
+            summary.missing_rate = total > 0 ? missingCount / total : 0.0;
+            summary.nudge_count = nudgeCount;
+            summary.fail_open_count = failOpenCount;
+            summary.fail_open_rate = total > 0 ? failOpenCount / total : 0.0;
+            summary.avg_latency_ms = Math.round(Number(first.avg_latency_ms ?? 0) * 10) / 10;
+            summary.max_latency_ms = count(first.max_latency_ms);
+            summary.latency_buckets = {
+              lt_500: count(first.lt_500),
+              b_500_1000: count(first.b_500_1000),
+              b_1000_2000: count(first.b_1000_2000),
+              ge_2000: count(first.ge_2000),
+            };
+          }
+          result.summary = summary;
+
+          const modelParams = [fromUtc, toUtc];
+          const modelSql = [
+            'SELECT g.model, COUNT(*) AS total, '
+              + "SUM(CASE WHEN g.verdict = 'MISSING_TOOL_CALL' THEN 1 ELSE 0 END) AS missing_count, "
+              + 'SUM(CASE WHEN g.error_fail_open = 1 THEN 1 ELSE 0 END) AS fail_open_count, '
+              + 'AVG(g.latency_ms) AS avg_latency_ms '
+              + 'FROM guard_judge_log g WHERE g.created_at >= ? AND g.created_at <= ? ',
+          ];
+          appendGuardFilters(modelSql, modelParams, { model, mode, verdict, sessionId, scope });
+          modelSql.push('GROUP BY g.model');
+          const [modelRows] = await conn.query(modelSql.join(''), modelParams);
+          result.by_model = modelRows.map((row) => {
+            const total = count(row.total);
+            const missingCount = count(row.missing_count);
+            return {
+              model: row.model,
+              total,
+              missing_count: missingCount,
+              missing_rate: total > 0 ? missingCount / total : 0.0,
+              fail_open_count: count(row.fail_open_count),
+              avg_latency_ms: Math.round(Number(row.avg_latency_ms ?? 0) * 10) / 10,
+            };
+          });
+        }
+
+        const itemParams = [fromUtc, toUtc];
+        const itemSql = [
+          'SELECT g.id, g.session_id, g.turn_id, g.mode, g.model, g.verdict, g.confidence, '
+            + 'g.suggested_tool, g.nudge_triggered, g.error_fail_open, g.latency_ms, '
+            + 'g.probs_json, g.reason, g.human_label, g.created_at'
+            + (includeRequest ? ', g.request_json' : '')
+            + ' FROM guard_judge_log g WHERE g.created_at >= ? AND g.created_at <= ? ',
+        ];
+        appendGuardFilters(itemSql, itemParams, { model, mode, verdict, sessionId, scope });
+        const beforeIdNum = beforeId == null ? null : Number(beforeId);
+        if (beforeIdNum != null && Number.isFinite(beforeIdNum) && beforeIdNum > 0) {
+          itemSql.push('AND g.id < ? ');
+          itemParams.push(Math.trunc(beforeIdNum));
+        }
+        itemSql.push('ORDER BY g.id DESC LIMIT ?');
+        itemParams.push(limit + 1);
+
+        const [itemRows] = await conn.query(itemSql.join(''), itemParams);
+        let hasMore = false;
+        const items = [];
+        for (const r of itemRows) {
+          if (items.length >= limit) {
+            hasMore = true;
+            break;
+          }
+          const item = {
+            id: Number(r.id),
+            session_id: r.session_id,
+            turn_id: r.turn_id,
+            mode: r.mode,
+            model: r.model,
+            verdict: r.verdict,
+            confidence: Number(r.confidence ?? 0),
+            suggested_tool: r.suggested_tool,
+            nudge_triggered: Boolean(r.nudge_triggered),
+            error_fail_open: Boolean(r.error_fail_open),
+            latency_ms: count(r.latency_ms),
+            probs_json: r.probs_json ?? null,
+            reason: r.reason ?? '',
+            human_label: r.human_label ?? null,
+            created_at: formatOrNull(r.created_at),
+          };
+          if (includeRequest) item.request_json = r.request_json ?? null;
+          items.push(item);
+        }
+        result.items = items;
+        result.has_more = hasMore;
+        result.next_before_id = hasMore && items.length > 0 ? items[items.length - 1].id : null;
+      });
+      return result;
+    } catch (err) {
+      this.log.warn(`monitor guard failed: ${err?.message ?? err}`);
+      return { connected: false, error: err?.message ?? String(err) };
+    }
+  }
+}
+
+/** guard_judge_log 查询过滤条件（模型 / 模式 / 判别结果 / 会话 / 用户归属）。 */
+function appendGuardFilters(sql, params, { model, mode, verdict, sessionId, scope }) {
+  if (hasText(model)) {
+    sql.push('AND g.model = ? ');
+    params.push(String(model).trim());
+  }
+  if (hasText(mode)) {
+    sql.push('AND g.mode = ? ');
+    params.push(String(mode).trim());
+  }
+  if (hasText(verdict)) {
+    sql.push('AND g.verdict = ? ');
+    params.push(String(verdict).trim());
+  }
+  if (hasText(sessionId)) {
+    sql.push('AND g.session_id = ? ');
+    params.push(String(sessionId).trim());
+  }
+  appendUserSlotScope(sql, params, scope, 'g.session_id');
 }
 
 /** SQL LIKE 通配符转义（配合 `ESCAPE '!'`，对齐 AF DebugApiController.escapeLike）。 */

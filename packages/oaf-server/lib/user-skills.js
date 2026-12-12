@@ -6,10 +6,71 @@
  * @module user-skills
  */
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
 /** 注入区块起始标记（与 strip 共用常量，剥离不漂移；AF SKILL_SECTION_MARKER）。 */
 export const SKILL_SECTION_MARKER = '\n\n---\n## Referenced Skills\n';
 
+/** L2 包内技能禁用状态文件名（AF SkillManageService.STATES_FILE）。 */
+export const SKILL_STATES_FILE = '.skill-states.json';
+
 const isJavaBlank = (v) => v == null || String(v).trim() === '';
+
+/**
+ * 解析查询参数 ?skills=a,b（AF ToolController.parseSkillNames 对位）：
+ * 缺省/空白返回 null（不限制）；非空返回去空白去重的 Set<string>。
+ * @param {string | null | undefined} raw
+ * @returns {Set<string> | null}
+ */
+export function parseSkillsQueryParam(raw) {
+  if (raw == null || isJavaBlank(raw)) return null;
+  const names = new Set();
+  for (const part of String(raw).split(',')) {
+    const trimmed = part.trim();
+    if (trimmed !== '') names.add(trimmed);
+  }
+  return names.size > 0 ? names : null;
+}
+
+/**
+ * 归一会话级技能白名单（/threads/chat、AG-UI、A2A metadata.skills 同口径）：
+ * - null / undefined → null（不限制）
+ * - []（显式空数组）→ 空 Set（禁止全部技能）
+ * - string[] → 去空白非空 Set
+ * - string → 空白返回 null，否则按逗号拆分
+ * @param {string[] | string | null | undefined} skills
+ * @returns {Set<string> | null}
+ */
+export function normalizeSkillWhitelist(skills) {
+  if (skills == null) return null;
+  if (Array.isArray(skills)) {
+    const names = new Set();
+    for (const item of skills) {
+      const trimmed = String(item ?? '').trim();
+      if (trimmed !== '') names.add(trimmed);
+    }
+    return names;
+  }
+  return parseSkillsQueryParam(skills);
+}
+
+/**
+ * 按本轮技能白名单裁剪可用技能名集合（null/undefined = 原样返回；[] = 空集）。
+ * @param {Iterable<string>} enabledNames
+ * @param {string[] | string | null | undefined} skills
+ * @returns {Set<string>}
+ */
+export function filterSkillNamesByWhitelist(enabledNames, skills) {
+  const base = enabledNames instanceof Set ? enabledNames : new Set(enabledNames);
+  const allow = normalizeSkillWhitelist(skills);
+  if (allow == null) return base;
+  const out = new Set();
+  for (const name of base) {
+    if (allow.has(name)) out.add(name);
+  }
+  return out;
+}
 
 /** 控制字符（0x00-0x1F 与 0x7F）检测。 */
 function hasControlChar(value) {
@@ -237,21 +298,77 @@ export class UserSkillStore {
   }
 }
 
-/** 包内技能状态表（L2 禁用集；AF SkillManageService 的接口级兼容）。 */
+/** 从单个 .skill-states.json 文件读取禁用名（AF SkillManageService.loadDisabledSet 同口径：JSON 字符串数组；fail-soft）。 */
+export function readDisabledSkillsFile(filePath) {
+  const out = new Set();
+  if (!filePath) return out;
+  let raw;
+  try {
+    raw = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      console.warn(`SkillStateStore: failed to read ${filePath}: ${err?.message ?? err}`);
+    }
+    return out;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        const name = String(entry ?? '').trim();
+        if (name !== '') out.add(name);
+      }
+    } else if (parsed != null && typeof parsed === 'object') {
+      for (const [key, val] of Object.entries(parsed)) {
+        const name = String(key ?? '').trim();
+        if (name === '') continue;
+        if (val === false || val?.disabled === true || val?.enabled === false) out.add(name);
+      }
+    }
+  } catch (err) {
+    console.warn(`SkillStateStore: invalid JSON in ${filePath}: ${err?.message ?? err}`);
+  }
+  return out;
+}
+
+/** 包内技能状态表（L2 禁用集：合并 DB package_skill_state 与 {configDir}/skills/.skill-states.json；AF SkillManageService 同口径）。 */
 export class SkillStateStore {
-  constructor(pool) {
+  constructor(pool, { configDir = null, getConfigDir = null } = {}) {
     this.pool = pool;
+    this.configDir = configDir;
+    this.getConfigDir = getConfigDir;
   }
 
-  /** 禁用名集合（读失败按空集 fail-soft——目录合并不因此阻断）。 */
+  /** 解析当前生效的 configDir（支持动态 getter，避免初始化顺序耦合）。 */
+  resolveConfigDir() {
+    const dir = typeof this.getConfigDir === 'function' ? this.getConfigDir() : this.configDir;
+    return dir != null && !isJavaBlank(dir) ? String(dir) : null;
+  }
+
+  /** 禁用名集合（DB ∪ {configDir}/skills/.skill-states.json ∪ {configDir}/.skill-states.json；任一来源读失败 fail-soft）。 */
   async disabledSet() {
-    try {
-      const [rows] = await this.pool.query('SELECT name FROM package_skill_state WHERE disabled = 1');
-      return new Set(rows.map((r) => r.name));
-    } catch (err) {
-      console.warn(`SkillStateStore: disabled set read failed: ${err?.message ?? err}`);
-      return new Set();
+    const disabled = new Set();
+    if (this.pool) {
+      try {
+        const [rows] = await this.pool.query('SELECT name FROM package_skill_state WHERE disabled = 1');
+        for (const r of rows ?? []) {
+          const name = String(r?.name ?? '').trim();
+          if (name !== '') disabled.add(name);
+        }
+      } catch (err) {
+        console.warn(`SkillStateStore: disabled set read failed: ${err?.message ?? err}`);
+      }
     }
+    const configDir = this.resolveConfigDir();
+    if (configDir != null) {
+      for (const filePath of [
+        path.join(configDir, 'skills', SKILL_STATES_FILE),
+        path.join(configDir, SKILL_STATES_FILE),
+      ]) {
+        for (const name of readDisabledSkillsFile(filePath)) disabled.add(name);
+      }
+    }
+    return disabled;
   }
 
   /** 翻转开关；返回翻转后的启用态。 */

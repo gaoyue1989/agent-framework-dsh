@@ -9,6 +9,12 @@
  * @module model-catalog
  */
 
+import {
+  DEFAULT_STRUCTURED_OUTPUT_MODE,
+  parseStructuredOutputModeStrict,
+  resolveStructuredOutputMode,
+} from '@oaf/oaf-contract/structured-output';
+
 export const SYSTEM_MODEL_ID = 'system';
 
 /** provider 方言值域（AF PROVIDER_DIALECTS；错误消息用稳定排序）。 */
@@ -80,6 +86,38 @@ export function normKey(apiKey) {
   return trimmed === '' ? null : trimmed;
 }
 
+/** 严格校验 structuredOutputMode（POST / PATCH 传入非空值时必须为 always / without_tools / off）。 */
+export function validateStructuredOutputMode(raw) {
+  if (raw == null) return null;
+  if (typeof raw === 'string' && raw.trim() === '') return null;
+  if (parseStructuredOutputModeStrict(raw) == null) {
+    return `structuredOutputMode must be one of [always, without_tools, off]: ${raw}`;
+  }
+  return null;
+}
+
+/** 系统模型配置（LLM_* env 绑定；provider 视图原样回显，归一只在方言层）。 */
+export function systemLlmFromEnv(env = process.env) {
+  const num = (raw, dflt) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  return {
+    apiKey: normKey(env.LLM_API_KEY),
+    modelId: env.LLM_MODEL_ID ?? '',
+    baseUrl: env.LLM_BASE_URL ?? '',
+    provider: String(env.LLM_PROVIDER ?? env.LLM_PROVIDER_ROUTE ?? 'openai').trim(),
+    temperature: num(env.LLM_TEMPERATURE, 0.7),
+    maxTokens: num(env.LLM_MAX_TOKENS, 4096),
+    timeout: num(env.LLM_TIMEOUT_SECONDS, 120),
+    enableThinking: !['false', '0', 'no', 'off'].includes(String(env.LLM_ENABLE_THINKING ?? 'false').trim().toLowerCase()),
+    contextLength: num(env.LLM_CONTEXT_LENGTH, 0),
+    reasoningEffort: normEffort(env.LLM_REASONING_EFFORT),
+    frequencyPenalty: env.LLM_FREQUENCY_PENALTY != null && env.LLM_FREQUENCY_PENALTY !== '' ? num(env.LLM_FREQUENCY_PENALTY, null) : null,
+    structuredOutputMode: resolveStructuredOutputMode(env.LLM_STRUCTURED_OUTPUT_MODE),
+  };
+}
+
 /** 行 → 托管配置对象（驼峰命名，供 catalog / 视图）。 */
 const toConfig = (row) => ({
   id: row.id,
@@ -95,6 +133,7 @@ const toConfig = (row) => ({
   reasoningEffort: row.reasoning_effort ?? null,
   frequencyPenalty: row.frequency_penalty == null ? null : Number(row.frequency_penalty),
   contextLength: Number(row.context_length),
+  structuredOutputMode: resolveStructuredOutputMode(row.structured_output_mode ?? DEFAULT_STRUCTURED_OUTPUT_MODE),
   enabled: Boolean(row.enabled),
   isDefault: Boolean(row.is_default),
   isFallback: Boolean(row.is_fallback),
@@ -103,7 +142,7 @@ const toConfig = (row) => ({
 });
 
 const INSERT_COLUMNS = '(id, name, provider, model_id, base_url, api_key, temperature, max_tokens, timeout_seconds, '
-  + 'enable_thinking, reasoning_effort, frequency_penalty, context_length, enabled, is_default, is_fallback)';
+  + 'enable_thinking, reasoning_effort, frequency_penalty, context_length, structured_output_mode, enabled, is_default, is_fallback)';
 
 /** model_config 表的读写。 */
 export class ModelConfigStore {
@@ -164,10 +203,11 @@ export class ModelConfigStore {
 
   async insert(cfg) {
     await this.pool.query(
-      `INSERT INTO model_config ${INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO model_config ${INSERT_COLUMNS} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [cfg.id, cfg.name, cfg.provider, cfg.modelId, cfg.baseUrl, cfg.apiKey, cfg.temperature,
         cfg.maxTokens, cfg.timeoutSeconds, cfg.enableThinking ? 1 : 0, cfg.reasoningEffort,
-        cfg.frequencyPenalty, cfg.contextLength, cfg.enabled ? 1 : 0, cfg.isDefault ? 1 : 0, cfg.isFallback ? 1 : 0]);
+        cfg.frequencyPenalty, cfg.contextLength, resolveStructuredOutputMode(cfg.structuredOutputMode),
+        cfg.enabled ? 1 : 0, cfg.isDefault ? 1 : 0, cfg.isFallback ? 1 : 0]);
   }
 
   /** 全字段覆盖更新（updated_at 由 DB 刷新）。 */
@@ -175,10 +215,11 @@ export class ModelConfigStore {
     await this.pool.query(
       'UPDATE model_config SET name = ?, provider = ?, model_id = ?, base_url = ?, api_key = ?, temperature = ?, '
       + 'max_tokens = ?, timeout_seconds = ?, enable_thinking = ?, reasoning_effort = ?, frequency_penalty = ?, '
-      + 'context_length = ?, enabled = ?, is_default = ?, is_fallback = ? WHERE id = ?',
+      + 'context_length = ?, structured_output_mode = ?, enabled = ?, is_default = ?, is_fallback = ? WHERE id = ?',
       [cfg.name, cfg.provider, cfg.modelId, cfg.baseUrl, cfg.apiKey, cfg.temperature,
         cfg.maxTokens, cfg.timeoutSeconds, cfg.enableThinking ? 1 : 0, cfg.reasoningEffort,
-        cfg.frequencyPenalty, cfg.contextLength, cfg.enabled ? 1 : 0, cfg.isDefault ? 1 : 0, cfg.isFallback ? 1 : 0, cfg.id]);
+        cfg.frequencyPenalty, cfg.contextLength, resolveStructuredOutputMode(cfg.structuredOutputMode),
+        cfg.enabled ? 1 : 0, cfg.isDefault ? 1 : 0, cfg.isFallback ? 1 : 0, cfg.id]);
   }
 
   /** 直接删行（决策#4：引用它的会话下次模型调用回落默认模型）。返回是否删到。 */
@@ -194,7 +235,7 @@ const FALLBACK_SOURCE_NONE = 'none';
 
 /** 会话可选模型项（AF ModelOption）。 */
 export class ModelOption {
-  constructor(id, name, provider, modelId, isDefault, isFallback, source, enabled) {
+  constructor(id, name, provider, modelId, isDefault, isFallback, source, enabled, structuredOutputMode = DEFAULT_STRUCTURED_OUTPUT_MODE) {
     this.id = id;
     this.name = name;
     this.provider = provider;
@@ -203,6 +244,7 @@ export class ModelOption {
     this.isFallback = isFallback;
     this.source = source;
     this.enabled = enabled;
+    this.structuredOutputMode = resolveStructuredOutputMode(structuredOutputMode);
   }
 
   /** JSON 键序（AF record + Jackson 注解：model_id / is_default / is_fallback 转下划线）。 */
@@ -216,6 +258,7 @@ export class ModelOption {
       is_fallback: this.isFallback,
       source: this.source,
       enabled: this.enabled,
+      structured_output_mode: this.structuredOutputMode,
     };
   }
 }
@@ -235,6 +278,7 @@ export function buildLlmConfig(cfg, systemLlm) {
     contextLength: cfg.contextLength,
     reasoningEffort: cfg.reasoningEffort,
     frequencyPenalty: cfg.frequencyPenalty,
+    structuredOutputMode: resolveStructuredOutputMode(cfg.structuredOutputMode),
   };
 }
 
@@ -315,10 +359,10 @@ export class ModelCatalog {
     const defaultId = await this.defaultModelId();
     const fallback = await this.fallbackSelection();
     list.push(new ModelOption(SYSTEM_MODEL_ID, `${this.systemModelId()}（系统）`, this.systemLlm.provider,
-      this.systemModelId(), isSystemSelection(defaultId), false, 'system', true));
+      this.systemModelId(), isSystemSelection(defaultId), false, 'system', true, this.systemLlm.structuredOutputMode));
     for (const cfg of includeDisabled ? await this.store.listAll() : await this.store.listEnabled()) {
       list.push(new ModelOption(cfg.id, cfg.name, cfg.provider, cfg.modelId,
-        cfg.id === defaultId, cfg.id === fallback.id, 'managed', cfg.enabled));
+        cfg.id === defaultId, cfg.id === fallback.id, 'managed', cfg.enabled, cfg.structuredOutputMode));
     }
     return list;
   }

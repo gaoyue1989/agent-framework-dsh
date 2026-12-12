@@ -199,10 +199,11 @@ function assistantMessage(blocks, agentName, imageUrls) {
  * 请求体（OpenAIChatModel.doStream0 + OpenAIChatFormatter.applyOptions / applyTools）：
  * 字段按 OpenAIRequest 的声明序；只序列化非空字段。tools 为空不下发；tool_choice 只在显式指定时下发。
  * @param {{ model: string, messages: object[], tools?: Array<{name: string, description: string, parameters: object}>,
- *   temperature?: number, maxTokens?: number, frequencyPenalty?: number, reasoningEffort?: string, stop?: string[] }} request
- * @param {{ extra?: Record<string, unknown> }} [opts] 顶层附加参数（AF 方言：frequency_penalty / chat_template_kwargs / thinking…）
+ *   temperature?: number, maxTokens?: number, frequencyPenalty?: number, reasoningEffort?: string, stop?: string[],
+ *   responseFormat?: Record<string, unknown> }} request
+ * @param {{ extra?: Record<string, unknown>, responseFormat?: Record<string, unknown> }} [opts] 顶层附加参数（AF 方言：frequency_penalty / chat_template_kwargs / thinking…）与 response_format
  */
-export function buildChatRequest(request, { extra = null } = {}) {
+export function buildChatRequest(request, { extra = null, responseFormat = null } = {}) {
   const { model, messages, tools, temperature, maxTokens, frequencyPenalty, reasoningEffort, stop } = request;
   const body = { model, messages, stream: true, stream_options: { include_usage: true } };
   if (temperature != null) body.temperature = temperature;
@@ -216,6 +217,8 @@ export function buildChatRequest(request, { extra = null } = {}) {
     }));
   }
   if (reasoningEffort != null && reasoningEffort !== '') body.reasoning_effort = reasoningEffort;
+  const effectiveResponseFormat = responseFormat ?? request.responseFormat;
+  if (effectiveResponseFormat != null) body.response_format = effectiveResponseFormat;
   // additionalBodyParams 必须最后应用（允许覆盖前面的标准字段）
   for (const [key, value] of Object.entries(extra ?? {})) {
     if (value === undefined) continue;

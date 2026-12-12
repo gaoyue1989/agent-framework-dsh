@@ -180,7 +180,9 @@ test('LLM_* 契约：系统模型路由与方言映射（ChatModelFactory.applyD
   const base = { LLM_BASE_URL: 'http://127.0.0.1:18081/v1', LLM_API_KEY: 'k', LLM_MODEL_ID: 'e2e-mock-model' };
   assert.deepEqual(systemRouteFromEnv('oaf-system', base), {
     provider: 'oaf-system', displayName: 'oaf-system', baseUrl: 'http://127.0.0.1:18081/v1', apiKey: 'k', models: ['e2e-mock-model'],
-    contextWindow: undefined, temperature: 0.3, maxTokens: 16384, dialect: 'openai', extra: {}, timeouts: { headersMs: 180_000, idleMs: 120_000 },
+    contextWindow: undefined, temperature: 0.3, maxTokens: 16384, dialect: 'openai', extra: {},
+    structuredOutputMode: 'without_tools',
+    timeouts: { headersMs: 180_000, idleMs: 120_000 },
   });
   assert.equal(systemRouteFromEnv('oaf-system', { ...base, LLM_CONTEXT_LENGTH: '64000', LLM_TIMEOUT: '30' }).contextWindow, 64000);
   assert.equal(systemRouteFromEnv('oaf-system', { ...base, LLM_TIMEOUT: '30' }).timeouts.idleMs, 30_000);

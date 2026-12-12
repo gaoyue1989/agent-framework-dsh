@@ -24,7 +24,13 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { admitEncodedImages } from '@deepseek-ai/dsh-attachment';
 import { createPool, ensureDatabase, migrate, withTxn } from '@oaf/oaf-common';
 import { AF_CUSTOM_TOOL_NAMES, AF_TOOL_SCHEMAS } from '@oaf/oaf-contract/af-tool-catalog';
-import { badRequest, internalError, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
+import { badRequest, fileTooLargeError, internalError, requestRejected, threadNotFound } from '@oaf/oaf-contract/errors';
+import {
+  DEFAULT_STRUCTURED_OUTPUT_MODE,
+  parseStructuredOutputModeStrict,
+  resolveStructuredOutputMode,
+  validateOutputSchema,
+} from '@oaf/oaf-contract/structured-output';
 import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
 import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
@@ -50,10 +56,10 @@ import {
 } from './memory-flush.js';
 import { headerUserId, pathSessionId, readBody, readJson, requesterOf, requestPath, sendHttpError, sendJson, sendNotFound, sendSpringNotFound } from './http.js';
 import { SseWriter, controlFrames } from './sse.js';
-import { createTurnSerializer, resultStartFrame, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames } from './frames.js';
+import { createTurnSerializer, resultStartFrame, settledEventFrames, liveStreamFrames, textOfBlocks, frameUsage, turnEndFrames, parseStructuredOutputJson, structuredOutputFrame } from './frames.js';
 import { parseStageContent } from '@oaf/oaf-contract/stage-progress';
 import { DEFAULT_HISTORY_LIMIT, TOOL_OUTPUT_MAX_CHARS, UPLOAD_SECTION_MARKER, maskSensitiveText, maskSensitiveTextBounded, mergeHistory, pendingConfirmView, stateOnlyView } from './history-view.js';
-import { parseMultipartFiles, processSkillBatchUpload, resolveTurnSystemPrompt, skillTempRootDir } from './skill-batch.js';
+import { cleanupStaleSkillTempEntries, parseMultipartFiles, processSkillBatchUpload, resolveTurnSystemPrompt, skillTempRootDir } from './skill-batch.js';
 import { METADATA_CONFIRM_REQUEST_REPLY_ID, archiveRecords, directClosingNode, historyNodes } from './history-nodes.js';
 import { SessionMessageStore } from './session-archive.js';
 import { SessionCleanupService } from './session-cleanup.js';
@@ -61,9 +67,13 @@ import { ToolAuditStore } from './tool-audit.js';
 import { MonitorService } from './monitor.js';
 import { UiContextStore, validateUpsertBody } from './ui-context.js';
 import { ModelCatalog, ModelConfigStore, SYSTEM_MODEL_ID, blankToNull, isSystemSelection, maskKey, normEffort, normKey,
-  validateLengths, validateSamplingParams } from './model-catalog.js';
-import { SkillStateStore, UserSkillStore, injectSkillReferences, isValidSkillName, isValidUserId, isValidSkillFilePath,
-  parseSkillFrontmatter, parseSkillReferences, stripInjectedSkills } from './user-skills.js';
+  systemLlmFromEnv, validateLengths, validateSamplingParams, validateStructuredOutputMode } from './model-catalog.js';
+import { JevMissingToolJudgeClient } from './guard-judge-client.js';
+import { GUARD_JUDGE_LOG_DDL, GuardJudgeLogStore } from './guard-judge-log.js';
+import { MissingToolGuard, readMissingToolGuardConfig } from './missing-tool-guard.js';
+import { SkillStateStore, UserSkillStore, filterSkillNamesByWhitelist, injectSkillReferences, isValidSkillName,
+  isValidUserId, isValidSkillFilePath, normalizeSkillWhitelist, parseSkillFrontmatter, parseSkillReferences,
+  parseSkillsQueryParam, stripInjectedSkills } from './user-skills.js';
 import { SandboxBindingStore } from './sandbox-binding-store.js';
 import { DbSandboxLifecycleManager, parseJvmProp } from './sandbox-lifecycle.js';
 import { resultStateOf } from './history-nodes.js';
@@ -103,7 +113,7 @@ export const name = 'oaf-server';
 /** 服务依赖：webserver（路由）+ agents（协议驱动）+ sessionPersistence（resume/history）+ oafLoader（包元数据）+ oafTools（内置工具）。 */
 export const inject = ['webServer', 'agents', 'sessionPersistence', 'oafLoader', 'oafTools', 'tools', 'attachments', 'llm', 'oafLlm'];
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   {
     version: 1,
     name: 'oaf-server-v1',
@@ -413,6 +423,26 @@ const MIGRATIONS = [
       'ALTER TABLE confirm_context ADD COLUMN system_prompt MEDIUMTEXT NULL',
     ],
   },
+  {
+    version: 18,
+    name: 'oaf-server-model-structured-output-v18',
+    sql: [
+      `SET @ddl_mc_structured_output = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'model_config'
+           AND COLUMN_NAME = 'structured_output_mode') = 0,
+        'ALTER TABLE model_config ADD COLUMN structured_output_mode VARCHAR(32) NOT NULL DEFAULT ''without_tools'' AFTER context_length',
+        'SELECT 1')`,
+      'PREPARE stmt_mc_structured_output FROM @ddl_mc_structured_output',
+      'EXECUTE stmt_mc_structured_output',
+      'DEALLOCATE PREPARE stmt_mc_structured_output',
+    ],
+  },
+  {
+    version: 19,
+    name: 'oaf-server-guard-judge-log-v19',
+    sql: [GUARD_JUDGE_LOG_DDL],
+  },
 ];
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
 const WAITING_FRAME_INTERVAL_MS = 15_000;
@@ -545,35 +575,14 @@ const THREAD_ROUTES = [
   [['context', KEY], { DELETE: 'handleContextRemove' }],
   [['files', 'archive'], { GET: 'handleFileArchive' }],
 ];
-/** 系统模型配置（LLM_* env 绑定；provider 小写归一——MOD7：大写 VLLM 落 vllm 方言）。 */
-function systemLlmFromEnv() {
-  const num = (raw, dflt) => {
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : dflt;
-  };
-  return {
-    apiKey: normKey(process.env.LLM_API_KEY),
-    modelId: process.env.LLM_MODEL_ID ?? '',
-    baseUrl: process.env.LLM_BASE_URL ?? '',
-    provider: String(process.env.LLM_PROVIDER ?? process.env.LLM_PROVIDER_ROUTE ?? 'openai').trim(), // 视图原样回显（归一只在方言层）
-    temperature: num(process.env.LLM_TEMPERATURE, 0.7),
-    maxTokens: num(process.env.LLM_MAX_TOKENS, 4096),
-    timeout: num(process.env.LLM_TIMEOUT_SECONDS, 120),
-    // e2e 编排（application.yml ${LLM_ENABLE_THINKING:false}）：env 未导出时缺省 false（覆盖注解 @DefaultValue("true")）
-    enableThinking: !['false', '0', 'no', 'off'].includes(String(process.env.LLM_ENABLE_THINKING ?? 'false').trim().toLowerCase()),
-    contextLength: num(process.env.LLM_CONTEXT_LENGTH, 0),
-    reasoningEffort: normEffort(process.env.LLM_REASONING_EFFORT),
-    frequencyPenalty: process.env.LLM_FREQUENCY_PENALTY != null && process.env.LLM_FREQUENCY_PENALTY !== '' ? num(process.env.LLM_FREQUENCY_PENALTY, null) : null,
-  };
-}
 /** Spring 布尔 env 开关（AF FileConfig 的 uploadEnabled / downloadEnabled）；缺省开。 */
 function fileFlagEnabled(name) {
   const raw = process.env[name];
   if (raw == null || String(raw).trim() === '') return true;
   return BOOL_WORDS.get(String(raw).trim().toLowerCase()) ?? true;
 }
-/** /debug/monitor 下有 handler 的子路径（DebugApiController 的五个 @GetMapping）。 */
-const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export', 'user-skills']);
+/** /debug/monitor 下有 handler 的子路径（DebugApiController 的监控端点）。 */
+const DEBUG_MONITOR_ENDPOINTS = new Set(['overview', 'tools', 'sessions', 'messages', 'qa-export', 'user-skills', 'guard']);
 /** Debug Console / Monitor / Debug AG-UI 静态资源根目录（AF classpath:/static/{debug,monitor,debug-agui}/）。 */
 const STATIC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../static');
 const DEBUG_STATIC_ROOT = path.join(STATIC_ROOT, 'debug');
@@ -1290,11 +1299,25 @@ class OafServerService extends Service {
       };
     }
     this.mountRoutes(this.ctx.webServer);
+    // Missing-Tool Guard（AF ceb59ad4）：判别日志存储 + 判别器编排
+    const guardCfg = readMissingToolGuardConfig(process.env);
+    this.guardJudgeLogStore = new GuardJudgeLogStore(this.pool, {
+      retentionDays: guardCfg.logRetentionDays,
+      log: console,
+    });
+    this.missingToolGuard = new MissingToolGuard({
+      config: guardCfg,
+      client: new JevMissingToolJudgeClient(guardCfg, { log: console }),
+      logStore: this.guardJudgeLogStore,
+      log: console,
+    });
     // 会话保留期清理：每天 03:00（AF @Scheduled cron "0 0 3 * * ?"）
     this.cleanup = new SessionCleanupService({
       pool: this.pool,
       audit: this.audit,
       runtimes: this.runtimes,
+      guardJudgeLogStore: this.guardJudgeLogStore,
+      guardLogRetentionDays: guardCfg.logRetentionDays,
       hooks: {
         // 内存里超期未活动的会话运行时：释放 agent 句柄（下次对话按会话日志续接）
         evictRuntime: async (rt) => {
@@ -1306,6 +1329,14 @@ class OafServerService extends Service {
       },
     });
     this.cleanup.start();
+    // Skill 临时目录定期 GC（AF 1950a9fb：AGENT_CLEANUP_TEMP_GC_INTERVAL_MS，默认 1h）
+    const rawTempGcMs = Number(process.env.AGENT_CLEANUP_TEMP_GC_INTERVAL_MS ?? 3_600_000);
+    const tempGcIntervalMs = Number.isFinite(rawTempGcMs) && rawTempGcMs > 0 ? rawTempGcMs : 3_600_000;
+    const skillTmpRoot = skillTempRootDir(process.env.AGENT_WORKSPACE_DIR);
+    this.skillTempGcTimer = setInterval(() => {
+      cleanupStaleSkillTempEntries(skillTmpRoot, undefined, { log: console });
+    }, tempGcIntervalMs);
+    this.skillTempGcTimer.unref?.();
     // 运营监控：待确认判据与确认上下文清理同一 TTL（AF confirmContextStore.ttl()）
     this.monitor = new MonitorService({
       pool: this.pool,
@@ -1317,12 +1348,16 @@ class OafServerService extends Service {
       envFallbackModelId: process.env.LLM_FALLBACK_MODEL_ID ?? '',
     });
     this.userSkillStore = new UserSkillStore(this.pool);
-    this.skillStateStore = new SkillStateStore(this.pool);
+    this.skillStateStore = new SkillStateStore(this.pool, {
+      getConfigDir: () => this.ctx.oafLoader?.config?.configDir ?? null,
+    });
   }
 
   async [Service.dispose]() {
     this.cleanup?.stop();
     if (this.sandboxTimer) clearInterval(this.sandboxTimer);
+    if (this.skillTempGcTimer) clearInterval(this.skillTempGcTimer);
+    await this.guardJudgeLogStore?.shutdown?.().catch(() => {});
     if (this.audit) {
       await this.audit.flush().catch(() => {});
       this.audit.close();
@@ -1335,7 +1370,14 @@ class OafServerService extends Service {
   async initEventStore() {
     const { conn, eventLog } = createEventLogFromEnv(process.env, console);
     this.redis = { conn };
-    this.eventStore = new SessionEventStore({ eventLog, log: console });
+    const rawRetention = process.env.AGENT_CLEANUP_SESSION_RETENTION_DAYS;
+    const parsedRetention = rawRetention != null && String(rawRetention).trim() !== '' ? Number(rawRetention) : undefined;
+    const retentionDays = Number.isFinite(parsedRetention) ? parsedRetention : undefined;
+    this.eventStore = new SessionEventStore({
+      eventLog,
+      ...(retentionDays !== undefined ? { retentionDays } : {}),
+      log: console,
+    });
     await eventLog.selfCheck();
   }
 
@@ -1559,6 +1601,8 @@ class OafServerService extends Service {
         if (lengthError != null) return bad(lengthError);
         const paramError = validateSamplingParams(body.provider == null ? null : provider, body.reasoningEffort == null ? null : String(body.reasoningEffort), body.frequencyPenalty ?? null);
         if (paramError != null) return bad(paramError);
+        const modeError = validateStructuredOutputMode(body.structuredOutputMode);
+        if (modeError != null) return bad(modeError);
         if (await this.modelCatalog.store.findByName(name) != null) {
           return json(400, { error: 'duplicate_name', message: `model name already exists: ${name}` });
         }
@@ -1575,6 +1619,9 @@ class OafServerService extends Service {
           reasoningEffort: normEffort(body.reasoningEffort),
           frequencyPenalty: body.frequencyPenalty ?? null,
           contextLength: body.contextLength ?? 0,
+          structuredOutputMode: body.structuredOutputMode == null || isJavaBlank(body.structuredOutputMode)
+            ? DEFAULT_STRUCTURED_OUTPUT_MODE
+            : parseStructuredOutputModeStrict(body.structuredOutputMode),
           enabled: body.enabled ?? true,
           isDefault: false, isFallback: false,
         };
@@ -1647,6 +1694,7 @@ class OafServerService extends Service {
       reasoning_effort: blankToNull(cfg.reasoningEffort),
       frequency_penalty: cfg.frequencyPenalty,
       context_length: cfg.contextLength,
+      structured_output_mode: resolveStructuredOutputMode(cfg.structuredOutputMode),
       enabled: cfg.enabled,
       is_default: cfg.isDefault || cfg.id === this.defaultModelIdCache,
       is_fallback: cfg.isFallback,
@@ -1672,6 +1720,7 @@ class OafServerService extends Service {
       reasoning_effort: blankToNull(llm.reasoningEffort),
       frequency_penalty: llm.frequencyPenalty,
       context_length: llm.contextLength,
+      structured_output_mode: resolveStructuredOutputMode(llm.structuredOutputMode),
       enabled: true,
       is_default: isSystemSelection(this.defaultModelIdCache ?? SYSTEM_MODEL_ID),
       is_fallback: false,
@@ -1699,6 +1748,8 @@ class OafServerService extends Service {
     if (lengthError != null) return this.json(res, 400, { error: 'invalid_config', message: lengthError });
     const paramError = validateSamplingParams(body.provider ?? null, body.reasoningEffort == null ? null : String(body.reasoningEffort), body.frequencyPenalty ?? null);
     if (paramError != null) return this.json(res, 400, { error: 'invalid_config', message: paramError });
+    const modeError = validateStructuredOutputMode(body.structuredOutputMode);
+    if (modeError != null) return this.json(res, 400, { error: 'invalid_config', message: modeError });
     if (name !== old.name && (await this.modelCatalog.store.findByName(name)) != null) {
       return this.json(res, 400, { error: 'duplicate_name', message: `model name already exists: ${name}` });
     }
@@ -1716,6 +1767,9 @@ class OafServerService extends Service {
       reasoningEffort: body.reasoningEffort == null ? old.reasoningEffort : normEffort(body.reasoningEffort),
       frequencyPenalty: body.frequencyPenalty ?? old.frequencyPenalty,
       contextLength: body.contextLength ?? old.contextLength,
+      structuredOutputMode: body.structuredOutputMode == null || isJavaBlank(body.structuredOutputMode)
+        ? old.structuredOutputMode
+        : parseStructuredOutputModeStrict(body.structuredOutputMode),
       enabled: body.enabled ?? old.enabled,
     };
     await this.modelCatalog.store.update(cfg);
@@ -2020,6 +2074,7 @@ class OafServerService extends Service {
       hidden: this.hiddenToolNames(),
       builtInVisible: (name) => this.memoryEnabled() || !name.startsWith('memory_'),
     });
+    rt.lastAvailableTools = tools.map((t) => (t.description ? `${t.name}: ${t.description}` : t.name));
     const projected = projectRequest(options, {
       systemText: this.systemPromptFor(rt, tools),
       tools,
@@ -2028,6 +2083,7 @@ class OafServerService extends Service {
       names: { user: rt.userId, assistant: this.loaderAgentName() },
       // 直返之后的历史：那笔工具结果换成占位文案，原文作为一条助手消息跟在后面（SDK returnDirect）
       directReturns: rt.directReturns,
+      outputSchema: rt.outputSchema ?? null,
     });
     if (rt.presetAnswer != null) {
       // 预置轮：不触达模型，直接以给定答案合成一次模型输出（服务端调用记录标注为预置模型）
@@ -2131,7 +2187,7 @@ class OafServerService extends Service {
     const systemText = preset ? presetLoggedSystemText : loggedSystemText;
     const request = {
       model,
-      tools: (options.tools ?? []).map((t) => t.name),
+      tools: (options.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? '' })),
       messages: simpleMessages(options.messages).map((m) => (m.role === 'SYSTEM' ? { ...m, content: systemText(m.content) } : m)),
     };
     const response = usage ? { duration_ms: durationMs, usage } : null;
@@ -2166,13 +2222,14 @@ class OafServerService extends Service {
     const business = this.registryToolNames().filter(isBusinessTool);
     rt.turnWhitelist = resolveToolWhitelist(tools, business);
     rt.turnSystemPrompt = systemPrompt ?? null;
-    const all = (loader?.skills ?? []).filter((skill) => skill?.enabled !== false);
-    if (skills == null) {
+    const disabled = this.skillStateStore ? await this.skillStateStore.disabledSet() : new Set();
+    const all = (loader?.skills ?? []).filter((skill) => skill?.enabled !== false && !disabled.has(skill?.name));
+    const allow = normalizeSkillWhitelist(skills);
+    if (allow == null) {
       rt.turnSkills = all;
     } else {
-      // AF SkillFilter.only：按名字白名单收敛；未知名自然匹配不到（忽略）；显式 [] = 无技能
-      const names = new Set((Array.isArray(skills) ? skills : String(skills).split(',')).map((n) => String(n ?? '').trim()).filter(Boolean));
-      rt.turnSkills = all.filter((skill) => names.has(skill.name));
+      // AF SkillFilter.only + SkillDisabledFilterMiddleware：禁用优先，按名字白名单收敛；未知名忽略；显式 [] = 无技能
+      rt.turnSkills = all.filter((skill) => allow.has(skill.name));
     }
     rt.callIndex = 0;
     rt.llmCallIds = [];
@@ -2334,6 +2391,15 @@ class OafServerService extends Service {
             ...frames.filter((f) => f.type === 'AGENT_END'),
           ]);
         } else if (frames.length) {
+          if (event.type === 'turn/end' && rt.outputSchema != null) {
+            const parsed = parseStructuredOutputJson(rt.lastAssistantText ?? '');
+            if (parsed.ok) {
+              const soFrame = structuredOutputFrame(s, parsed.data);
+              const endIdx = frames.findIndex((f) => f.type === 'AGENT_END');
+              if (endIdx >= 0) frames = [...frames.slice(0, endIdx), soFrame, ...frames.slice(endIdx)];
+              else frames = [...frames, soFrame];
+            }
+          }
           await this.emitFrames(rt, frames);
         }
       }
@@ -2344,6 +2410,9 @@ class OafServerService extends Service {
       if (t && !t.startsWith('Current runtime context')) {
         rt.userMsgBuffer = [...(rt.userMsgBuffer ?? []), t.slice(0, 2000)].slice(-20);
       }
+    }
+    if (event.type === 'tool/call' && event.data?.name) {
+      rt.executedToolsThisTurn = [...(rt.executedToolsThisTurn ?? []), String(event.data.name)];
     }
     if (event.type === 'assistant/message') {
       const text = textOfBlocks(event.data?.message?.content);
@@ -2414,6 +2483,20 @@ class OafServerService extends Service {
     }
     // T2 续期通道（对位 AF TurnFinalizer postCloseCleanup：关流后终刷 renew + touch；renew 404 → 懒剔除释放配额）
     await this.sandboxWorld?.manager.flushOnTurnEnd(sbxSid).catch(() => {});
+    // Missing-Tool Guard（AF ceb59ad4）：启用时异步判别（shadow 模式 fire-and-forget，禁用时零开销）
+    if (this.missingToolGuard?.resolvedMode?.() !== 'off' && this.missingToolGuard?.config?.enabled) {
+      const guardPayload = {
+        sessionId: rt.sessionId,
+        turnId: rt.turnId ?? '',
+        userGoal: rt.lastUserText ?? '',
+        executedTools: [...(rt.executedToolsThisTurn ?? [])],
+        availableTools: [...(rt.lastAvailableTools ?? [])],
+        assistantReply: rt.lastAssistantText ?? '',
+      };
+      void this.missingToolGuard.evaluateTurn(guardPayload).catch((err) => {
+        console.warn(`[oaf-server] missingToolGuard failed (sid=${guardPayload.sessionId}): ${err?.message ?? err}`);
+      });
+    }
     this.scheduleMemoryFlush(rt);
   }
 
@@ -2646,12 +2729,17 @@ class OafServerService extends Service {
    * @param {{ question: string, answer: string } | null} [p.preset] 预置轮（不触达模型）
    * @returns {{ ok: boolean, rt: object, error?: string }}；!ok 时 writer 已收流
    */
-  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, systemPrompt = null, preset = null, forwardHeaders = {}, runId = null, aguiCodec = null }) {
+  async startTurn({ sessionId, sandboxSessionId = null, userId, text, fileIds = [], writer = null, externalPrefix = null, sandboxPrechecked = false, tools = null, skills = null, systemPrompt = null, outputSchema = null, preset = null, forwardHeaders = {}, runId = null, aguiCodec = null }) {
     const rt = this.runtimeOf(sessionId);
     rt.userId = userId;
     rt.sandboxSessionId = sandboxSessionId ?? sessionId;
     const sbxSid = rt.sandboxSessionId;
     rt.externalPrefix = externalPrefix;
+    rt.outputSchema = outputSchema ?? null;
+    rt.lastAssistantText = '';
+    rt.lastUserText = text ?? '';
+    rt.executedToolsThisTurn = [];
+    rt.lastAvailableTools = [];
     // 会话生效模型解析（AF SessionModelMiddleware）：绑定托管模型 → 动态挂路由；
     // 空 / system / 已删除 → 系统（rt.routeName 不设）
     await this.resolveSessionModel(rt);
@@ -3324,8 +3412,9 @@ class OafServerService extends Service {
     register({ kind: 'exact', path: '/debug/workspace', methods: ['GET'], handler: (req, res) => this.handleDebugWorkspace(req, res) });
     register({ kind: 'exact', path: '/debug/logs', methods: ['GET'], handler: (req, res) => this.handleDebugLogs(req, res) });
 
-    // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export}
+    // 运营监控（AF DebugApiController）：/debug/monitor/{overview,tools,sessions,messages,qa-export,guard}
     register({ kind: 'prefix', path: '/debug/monitor', handler: (req, res) => this.handleDebugMonitor(req, res) });
+    register({ kind: 'exact', path: '/debug/api/monitor/guard', methods: ['GET'], handler: (req, res) => this.handleDebugMonitor(req, res) });
     register({ kind: 'exact', path: '/debug/user-skills', methods: ['GET'], handler: (req, res) => this.handleDebugMonitor(req, res) });
     // 沙箱生命周期调试面（AF DebugApiController）：GET /debug/sandbox-bindings
     register({
@@ -3462,6 +3551,32 @@ class OafServerService extends Service {
     return null;
   }
 
+  /**
+   * /Skill 引用注入（AF SkillInjectionService.injectSkillReferences 对位）：
+   * 生效可用集 = (全局启用 ∪ 用户 L4) ∩ 本轮 skills 白名单；禁用优先、名单外保留原文。
+   */
+  async injectTurnSkills(text, { userId = null, skills = null } = {}) {
+    const disabled = this.skillStateStore ? await this.skillStateStore.disabledSet() : new Set();
+    const enabledNames = new Set(Object.keys(this.catalogBriefs(disabled)));
+    const l4Rows = new Map();
+    if (!isJavaBlank(userId) && this.userSkillStore) {
+      for (const row of await this.userSkillStore.listSkills(userId)) {
+        enabledNames.add(row.name);
+        l4Rows.set(row.name, row.content);
+      }
+    }
+    const allKnown = new Set(enabledNames);
+    for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
+    const allowedEnabled = filterSkillNamesByWhitelist(enabledNames, skills);
+    const configDir = this.ctx.oafLoader?.config?.configDir;
+    return injectSkillReferences(text, allowedEnabled, (name) => {
+      const l4 = l4Rows.get(name);
+      if (l4 != null) return l4;
+      if (configDir != null) return readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8');
+      throw new Error(`skill '${name}' not found`);
+    }, allKnown);
+  }
+
   /** /skills 路由分发（available / parse-refs / manage / toggle / users 端点组）。 */
   /**
    * PUT /sandbox/env（AF SandboxEnvController）：body {userId, sessionId, env} → 容器
@@ -3537,36 +3652,50 @@ class OafServerService extends Service {
     const q = new URL(req.url, 'http://x').searchParams;
     const json = (code, body) => this.json(res, code, body);
     try {
-      // GET /skills —— 包内技能全集（含禁用标记；AF SkillManageController.list 处同形信息）
+      // GET /skills —— 包内已启用技能视图（AF ToolController.listSkills / SkillCatalogService.list：剔除禁用 + ?skills= 白名单）
       if (segments.length === 0 && method === 'GET') {
         const disabled = await this.skillStateStore.disabledSet();
-        return json(200, (this.ctx.oafLoader?.skills ?? []).map((s) => ({ ...s, enabled: !disabled.has(s?.name) })));
+        const allow = parseSkillsQueryParam(q.get('skills'));
+        const list = (this.ctx.oafLoader?.skills ?? [])
+          .filter((s) => s?.name && s.enabled !== false && !disabled.has(s.name))
+          .filter((s) => allow == null || allow.has(s.name))
+          .map((s) => ({ ...s, enabled: true }));
+        return json(200, list);
       }
-      // GET /skills/available —— 全局目录 + L4 合并（userId 空 = 全局）
+      // GET /skills/available —— 全局目录 + L4 合并（userId 空 = 全局；支持 ?skills= 白名单）
       if (segments[0] === 'available' && method === 'GET') {
         // 生效 userId：X-User-Id 头优先（网关注入登录态），其次 ?userId=
         const hdr = headerUserId(req);
         const userId = !isJavaBlank(hdr) ? hdr : (q.get('userId') ?? '');
         const disabled = await this.skillStateStore.disabledSet();
         const briefs = this.catalogBriefs(disabled);
-        if (!isJavaBlank(userId)) {
+        if (!isJavaBlank(userId) && this.userSkillStore) {
           const rows = await this.userSkillStore.listSkills(userId);
           for (const row of rows) {
             const brief = parseSkillFrontmatter(row.content);
             briefs[row.name] = { description: brief.description, displayName: brief.displayName };
           }
         }
-        return json(200, Object.entries(briefs).map(([name, b]) => ({ name, ...b })));
+        const allow = parseSkillsQueryParam(q.get('skills'));
+        const items = Object.entries(briefs)
+          .filter(([name]) => allow == null || allow.has(name))
+          .map(([name, b]) => ({ name, ...b }));
+        return json(200, items);
       }
-      // GET /skills/parse-refs —— /Skill 引用解析（预览）
+      // GET /skills/parse-refs —— /Skill 引用解析（预览；支持 ?skills= 白名单）
       if (segments[0] === 'parse-refs' && method === 'GET') {
         const header = headerUserId(req);
         const userId = !isJavaBlank(header) ? header : (q.get('userId') ?? '');
         const disabled = await this.skillStateStore.disabledSet();
         const briefs = this.catalogBriefs(disabled);
         const enabledNames = new Set(Object.keys(briefs));
-        if (!isJavaBlank(userId)) for (const row of await this.userSkillStore.listSkills(userId)) enabledNames.add(row.name);
-        const skills = parseSkillReferences(q.get('message') ?? '', enabledNames, enabledNames);
+        if (!isJavaBlank(userId) && this.userSkillStore) {
+          for (const row of await this.userSkillStore.listSkills(userId)) enabledNames.add(row.name);
+        }
+        const allKnown = new Set(enabledNames);
+        for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
+        const allowedEnabled = filterSkillNamesByWhitelist(enabledNames, q.get('skills'));
+        const skills = parseSkillReferences(q.get('message') ?? '', allowedEnabled, allKnown);
         return json(200, { skills, count: skills.length });
       }
       // GET /skills/manage —— 包内技能开关视图（SK4 入口）
@@ -3596,7 +3725,18 @@ class OafServerService extends Service {
             readOnly = true;
           }
         }
-        const body = await this.readBody(req);
+        const rawMaxMb = Number(process.env.FILE_UPLOAD_REQUEST_MAX_MB ?? 420);
+        const requestMaxMb = Number.isFinite(rawMaxMb) && rawMaxMb > 0 ? rawMaxMb : 420;
+        const requestMaxBytes = Math.trunc(requestMaxMb * 1024 * 1024);
+        let body;
+        try {
+          body = await this.readBody(req, requestMaxBytes);
+        } catch (err) {
+          if (err?.statusCode === 413) {
+            return json(413, fileTooLargeError(requestMaxMb, { isRequestLimit: true }));
+          }
+          throw err;
+        }
         const files = parseMultipartFiles(req.headers['content-type'], body, 'files');
         const result = processSkillBatchUpload(files ?? [], {
           skillsDir,
@@ -3740,6 +3880,7 @@ class OafServerService extends Service {
         temperature: Number(process.env.LLM_TEMPERATURE ?? 0.7),
         max_tokens: Number(process.env.LLM_MAX_TOKENS ?? 4096),
         timeout: Number(process.env.LLM_TIMEOUT ?? 120),
+        structured_output_mode: resolveStructuredOutputMode(process.env.LLM_STRUCTURED_OUTPUT_MODE),
         fallback_model_id: process.env.LLM_FALLBACK_MODEL_ID ?? '',
       },
       server: {
@@ -3973,7 +4114,8 @@ class OafServerService extends Service {
   /** 五个监控端点。范围参数 userId / from / to 原样透传（空串 = 不限）；SQL 异常由服务层回 fail-soft 响应体。 */
   async handleDebugMonitor(req, res) {
     const path = requestPath(req);
-    const name = path.startsWith('/debug/monitor/') ? path.slice('/debug/monitor/'.length)
+    const name = path.startsWith('/debug/api/monitor/') ? path.slice('/debug/api/monitor/'.length)
+      : path.startsWith('/debug/monitor/') ? path.slice('/debug/monitor/'.length)
       : (path.startsWith('/debug/') ? path.slice('/debug/'.length) : '');
     // 未映射的子路径：无 handler → 404（请求不进控制器）
     if (!DEBUG_MONITOR_ENDPOINTS.has(name)) return sendNotFound(res, path);
@@ -3983,6 +4125,20 @@ class OafServerService extends Service {
     const param = (key) => (q.has(key) ? q.get(key) : null);
     const scope = { userId: param('userId'), from: param('from'), to: param('to') };
     switch (name) {
+      case 'guard':
+        return sendJson(res, 200, await this.monitor.guard({
+          from: param('from'),
+          to: param('to'),
+          model: param('model'),
+          mode: param('mode'),
+          verdict: param('verdict'),
+          sessionId: param('sessionId'),
+          userId: param('userId'),
+          beforeId: queryLong(q, 'beforeId'),
+          limit: queryInteger(q, 'limit', 50),
+          includeSummary: queryBool(q, 'includeSummary', true),
+          includeRequest: queryBool(q, 'includeRequest', false),
+        }));
       case 'user-skills': {
         const index = await this.userSkillStore.index();
         return sendJson(res, 200, {
@@ -4311,16 +4467,23 @@ class OafServerService extends Service {
 
     const message = typeof body.message === 'string' ? body.message : '';
     const fileIds = Array.isArray(body.fileIds) ? body.fileIds : [];
-    // 预置轮（AF presetTurn）：question + answer 原样写入会话，不触达真实模型；与 message / fileIds 互斥
+    // 预置轮（AF presetTurn）：question + answer 原样写入会话，不触达真实模型；与 message / fileIds / outputSchema 互斥
     const presetTurn = body.presetTurn != null && typeof body.presetTurn === 'object' ? body.presetTurn : null;
     if (presetTurn) {
       if (isJavaBlank(presetTurn.question) || isJavaBlank(presetTurn.answer)) {
         return this.chatError(res, sessionId, 'preset_turn_invalid: presetTurn.question and presetTurn.answer are required');
       }
-      if (!isJavaBlank(message) || fileIds.length > 0) {
-        return this.chatError(res, sessionId, 'preset_turn_conflict: presetTurn cannot be combined with message or fileIds');
+      if (!isJavaBlank(message) || fileIds.length > 0 || body.outputSchema != null) {
+        return this.chatError(res, sessionId, 'preset_turn_conflict: presetTurn cannot be combined with message, fileIds, or outputSchema');
       }
     }
+    if (body.outputSchema != null) {
+      const schemaError = validateOutputSchema(body.outputSchema);
+      if (schemaError != null) {
+        return this.chatError(res, sessionId, schemaError);
+      }
+    }
+    const outputSchema = body.outputSchema ?? null;
     let text = presetTurn ? String(presetTurn.question) : message;
     if (isJavaBlank(text) && fileIds.length === 0) {
       return this.chatError(res, sessionId, 'message or fileIds is required');
@@ -4337,25 +4500,8 @@ class OafServerService extends Service {
     // /Skill 引用注入（AF SkillInjectionService.injectSkillReferences：白名单 = 本轮 skills）
     if (!presetTurn) {
       try {
-        const disabled = await this.skillStateStore.disabledSet();
-        const enabledNames = new Set(Object.keys(this.catalogBriefs(disabled)));
         const userIdForSkills = headerUserId(req) ?? (body.userId != null ? String(body.userId) : null);
-        const l4Rows = new Map();
-        if (!isJavaBlank(userIdForSkills)) {
-          for (const row of await this.userSkillStore.listSkills(userIdForSkills)) {
-            enabledNames.add(row.name);
-            l4Rows.set(row.name, row.content);
-          }
-        }
-        const allKnown = new Set(enabledNames);
-        for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
-        const configDir = this.ctx.oafLoader?.config?.configDir;
-        text = injectSkillReferences(text, enabledNames, (name) => {
-          const l4 = l4Rows.get(name);
-          if (l4 != null) return l4;
-          if (configDir != null) return readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8');
-          throw new Error(`skill '${name}' not found`);
-        }, allKnown);
+        text = await this.injectTurnSkills(text, { userId: userIdForSkills, skills: body.skills ?? null });
       } catch (err) {
         console.warn('[oaf-server] skill inject failed (skip):', err?.message ?? err);
       }
@@ -4420,6 +4566,7 @@ class OafServerService extends Service {
       tools: body.tools ?? null,
       skills: body.skills ?? null,
       systemPrompt: effectiveSystemPrompt,
+      outputSchema,
       preset: presetTurn,
       forwardHeaders: captureChatHeaders(req.headers, this.ctx.oafLoader?.forwardHeaderNames?.() ?? new Set()),
     });
@@ -4570,26 +4717,9 @@ class OafServerService extends Service {
       }
     }
 
-    // /Skill 引用注入（与 /threads/chat 同口径）
+    // /Skill 引用注入（与 /threads/chat 同口径：白名单 = 本轮 skills）
     try {
-      const disabled = await this.skillStateStore.disabledSet();
-      const enabledNames = new Set(Object.keys(this.catalogBriefs(disabled)));
-      const l4Rows = new Map();
-      if (!isJavaBlank(userId)) {
-        for (const row of await this.userSkillStore.listSkills(userId)) {
-          enabledNames.add(row.name);
-          l4Rows.set(row.name, row.content);
-        }
-      }
-      const allKnown = new Set(enabledNames);
-      for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
-      const configDir = this.ctx.oafLoader?.config?.configDir;
-      text = injectSkillReferences(text, enabledNames, (name) => {
-        const l4 = l4Rows.get(name);
-        if (l4 != null) return l4;
-        if (configDir != null) return readFileSync(`${configDir}/skills/${name}/SKILL.md`, 'utf8');
-        throw new Error(`skill '${name}' not found`);
-      }, allKnown);
+      text = await this.injectTurnSkills(text, { userId, skills });
     } catch (err) {
       console.warn('[agui] skill inject failed (skip):', err?.message ?? err);
     }
@@ -5603,11 +5733,27 @@ class OafServerService extends Service {
   parseA2aMessage(msg) {
     const parts = Array.isArray(msg?.parts) ? msg.parts : [];
     const text = parts.filter((p) => p?.kind === 'text').map((p) => String(p.text ?? '')).join('');
-    const meta = msg?.metadata ?? {};
+    const meta = msg?.metadata != null && typeof msg.metadata === 'object' ? msg.metadata : {};
+    // issue #294：绝不以 msg.messageId 作为 metadata 键覆盖保留字段（如 messageId === "sessionId"）；
+    // 仅按标量字符串/数字读取 sessionId / userId，避免对象或嵌套结构劣化会话路由。
+    const scalarString = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+    const rawUserId = scalarString(meta.userId) || undefined;
+    const rawSessionId = scalarString(meta.sessionId) || undefined;
+    const normalizeMetaList = (val) => {
+      if (val == null) return null;
+      if (Array.isArray(val)) return val.map((v) => String(v ?? '').trim()).filter(Boolean);
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        return trimmed === '' ? null : trimmed.split(',').map((v) => v.trim()).filter(Boolean);
+      }
+      return null;
+    };
     return {
       text,
-      userId: meta.userId ? String(meta.userId) : undefined,
-      sessionId: meta.sessionId ? String(meta.sessionId) : undefined,
+      userId: rawUserId,
+      sessionId: rawSessionId,
+      skills: normalizeMetaList(meta.skills),
+      tools: normalizeMetaList(meta.tools),
     };
   }
 
@@ -5624,11 +5770,19 @@ class OafServerService extends Service {
 
     switch (method) {
       case 'message/send': {
-        const { text, userId, sessionId: metaSid } = this.parseA2aMessage(params?.message);
+        const { text: rawText, userId, sessionId: metaSid, skills, tools } = this.parseA2aMessage(params?.message);
         const effUser = userId ?? 'debug-user';
         const sessionId = metaSid || (this.sandboxWorld ? effUser : randomUUID());
+        let text = rawText || '[A2A empty message]';
+        if (rawText) {
+          try {
+            text = await this.injectTurnSkills(rawText, { userId: effUser, skills });
+          } catch (err) {
+            console.warn('[a2a] skill inject failed (skip):', err?.message ?? err);
+          }
+        }
         const { ok, rt, error } = await this.startTurn({
-          sessionId, sandboxSessionId: effUser, userId: effUser, text: text || '[A2A empty message]',
+          sessionId, sandboxSessionId: effUser, userId: effUser, text, skills, tools,
         });
         if (!ok) return replyError(-32002, error);
         const taskId = randomUUID();
@@ -5646,9 +5800,17 @@ class OafServerService extends Service {
         });
       }
       case 'message/stream': {
-        const { text, userId, sessionId: metaSid } = this.parseA2aMessage(params?.message);
+        const { text: rawText, userId, sessionId: metaSid, skills, tools } = this.parseA2aMessage(params?.message);
         const effUser = userId ?? 'debug-user';
         const sessionId = metaSid || (this.sandboxWorld ? effUser : randomUUID());
+        let text = rawText || '[A2A empty message]';
+        if (rawText) {
+          try {
+            text = await this.injectTurnSkills(rawText, { userId: effUser, skills });
+          } catch (err) {
+            console.warn('[a2a] skill inject failed (skip):', err?.message ?? err);
+          }
+        }
         const taskId = randomUUID();
         SseWriter.open(res, 0);
         let closed = false;
@@ -5683,7 +5845,7 @@ class OafServerService extends Service {
           },
         };
         const { ok, error } = await this.startTurn({
-          sessionId, sandboxSessionId: effUser, userId: effUser, text: text || '[A2A empty message]', writer: a2aWriter,
+          sessionId, sandboxSessionId: effUser, userId: effUser, text, writer: a2aWriter, skills, tools,
         });
         if (!ok) {
           res.write(`data:${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32002, message: error } })}\n\n`);
