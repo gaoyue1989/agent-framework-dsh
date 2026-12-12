@@ -8,7 +8,7 @@
  * @module @oaf/oaf-tools
  */
 import { randomUUID } from 'node:crypto';
-import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, copyFileSync, accessSync, constants as fsConstants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { Service } from '@deepseek-ai/cordis';
@@ -51,9 +51,16 @@ const MIGRATIONS = [
 
 /** 本地文件存储根（local 后端；s3 列 M3 file-asset 完整版）。 */
 export function fileStorageRoot() {
-  const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
-  mkdirSync(root, { recursive: true });
-  return root;
+  const preferred = (process.env.FILE_STORAGE_LOCAL_DIR || process.env.OAF_FILES_DIR || '').trim() || '/data/files';
+  try {
+    mkdirSync(preferred, { recursive: true });
+    accessSync(preferred, fsConstants.W_OK);
+    return preferred;
+  } catch {
+    const fallback = '/tmp/oaf-dsh-files';
+    mkdirSync(fallback, { recursive: true });
+    return fallback;
+  }
 }
 
 /**

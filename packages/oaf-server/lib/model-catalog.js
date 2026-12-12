@@ -99,17 +99,19 @@ export function validateStructuredOutputMode(raw) {
 /** 系统模型配置（LLM_* env 绑定；provider 视图原样回显，归一只在方言层）。 */
 export function systemLlmFromEnv(env = process.env) {
   const num = (raw, dflt) => {
+    if (raw == null || String(raw).trim() === '') return dflt;
     const n = Number(raw);
     return Number.isFinite(n) ? n : dflt;
   };
+  const rawTimeout = !isJavaBlank(env.LLM_TIMEOUT) ? env.LLM_TIMEOUT : env.LLM_TIMEOUT_SECONDS;
   return {
     apiKey: normKey(env.LLM_API_KEY),
     modelId: env.LLM_MODEL_ID ?? '',
     baseUrl: env.LLM_BASE_URL ?? '',
     provider: String(env.LLM_PROVIDER ?? env.LLM_PROVIDER_ROUTE ?? 'openai').trim(),
-    temperature: num(env.LLM_TEMPERATURE, 0.7),
-    maxTokens: num(env.LLM_MAX_TOKENS, 4096),
-    timeout: num(env.LLM_TIMEOUT_SECONDS, 120),
+    temperature: num(env.LLM_TEMPERATURE, 0.3),
+    maxTokens: num(env.LLM_MAX_TOKENS, 16384),
+    timeout: num(rawTimeout, 120),
     enableThinking: !['false', '0', 'no', 'off'].includes(String(env.LLM_ENABLE_THINKING ?? 'false').trim().toLowerCase()),
     contextLength: num(env.LLM_CONTEXT_LENGTH, 0),
     reasoningEffort: normEffort(env.LLM_REASONING_EFFORT),

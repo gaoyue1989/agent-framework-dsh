@@ -235,11 +235,18 @@ export class UserSkillStore {
     this.pool = pool;
   }
 
-  /** 该用户的 L4 技能索引（name → {name, files, content, version, adminOverride}；tombstone 行不含）。 */
+  /** 该用户的 L4 技能索引（name → {name, files, content, version, adminOverride, enabled}；tombstone 行不含）。 */
   async listSkills(userId) {
     const [rows] = await this.pool.query(
-      'SELECT name, content, version FROM user_skill WHERE user_id = ? AND deleted = 0 ORDER BY name ASC', [userId]);
-    return rows.map((r) => ({ name: r.name, files: ['SKILL.md'], content: r.content, version: Number(r.version ?? 1), adminOverride: true }));
+      'SELECT name, content, version, disabled FROM user_skill WHERE user_id = ? AND deleted = 0 ORDER BY name ASC', [userId]);
+    return rows.map((r) => ({
+      name: r.name,
+      files: ['SKILL.md'],
+      content: r.content,
+      version: Number(r.version ?? 1),
+      adminOverride: true,
+      enabled: !r.disabled,
+    }));
   }
 
   /** 墓碑列表（AF UserSkillService.listTombstones 形状：{name, clearHint}）。 */
@@ -255,8 +262,19 @@ export class UserSkillStore {
   /** 单个 L4（含墓碑行）。 */
   async findRow(userId, name) {
     const [rows] = await this.pool.query(
-      'SELECT name, content, version, deleted FROM user_skill WHERE user_id = ? AND name = ?', [userId, name]);
+      'SELECT name, content, version, deleted, disabled FROM user_skill WHERE user_id = ? AND name = ?', [userId, name]);
     return rows[0] ?? null;
+  }
+
+  /** 切换单个 L4 用户技能的启用/禁用状态；不存在或已删除返回 null。 */
+  async toggleSkill(userId, name) {
+    const row = await this.findRow(userId, name);
+    if (!row || Number(row.deleted) !== 0) return null;
+    const nextDisabled = row.disabled ? 0 : 1;
+    await this.pool.query(
+      'UPDATE user_skill SET disabled = ? WHERE user_id = ? AND name = ? AND deleted = 0',
+      [nextDisabled, userId, name]);
+    return { userId, name, enabled: nextDisabled === 0 };
   }
 
   /** 覆盖式写入主文件（清墓碑）。 */

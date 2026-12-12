@@ -63,17 +63,55 @@ export function parseSkillMarkdown(raw, fallbackName) {
   };
 }
 
+/** 将字符串中的 `${ENV_VAR}` 或 `${ENV_VAR:-default}` 替换为环境变量值。 */
+export function interpolateEnv(value, env = process.env) {
+  if (value == null) return '';
+  return String(value).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}/g, (_m, varName, fallback) => {
+    const resolved = env[varName];
+    if (resolved !== undefined && resolved !== '') return String(resolved);
+    return fallback !== undefined ? fallback : '';
+  });
+}
+
+/**
+ * 解析 MCP 静态请求头：对 `connection.headers` 做 `${ENV_VAR}` 插值，
+ * 并支持 `auth.token`（插值后若未显式设置 Authorization 头则注入 `Bearer <token>`）。
+ */
+export function resolveMcpStaticHeaders(oafConfig, env = process.env) {
+  const headers = {};
+  const rawHeaders = oafConfig?.connection?.headers;
+  if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
+    for (const [key, val] of Object.entries(rawHeaders)) {
+      if (val == null) continue;
+      headers[key] = interpolateEnv(val, env);
+    }
+  }
+  const rawToken = oafConfig?.auth?.token;
+  if (rawToken != null) {
+    const token = interpolateEnv(rawToken, env).trim();
+    if (token) {
+      const hasAuth = Object.keys(headers).some(
+        (k) => k.toLowerCase() === 'authorization' && String(headers[k]).trim() !== '',
+      );
+      if (!hasAuth) {
+        headers.Authorization = /^Bearer\s+/i.test(token) ? token : `Bearer ${token}`;
+      }
+    }
+  }
+  return headers;
+}
+
 /** OAF mcp-configs/connection.type → dsh-mcp-client transport 映射。 */
-export function toMcpClientConfig(serverName, oafConfig, { failOnStartupError = false } = {}) {
+export function toMcpClientConfig(serverName, oafConfig, { failOnStartupError = false, env = process.env } = {}) {
   const connection = oafConfig?.connection ?? {};
   const type = String(connection.type ?? '').toLowerCase();
   const server = oafConfig?.server ?? serverName;
-  if (type === 'streamablehttp' || type === 'streamable_http' || type === 'sse') {
+  if (type === 'streamablehttp' || type === 'streamable_http' || type === 'streamable-http' || type === 'sse' || type === 'http') {
     return {
       transport: 'streamable-http',
       serverName: server,
       url: String(connection.url ?? ''),
-      headers: connection.headers ?? {},
+      headers: resolveMcpStaticHeaders(oafConfig, env),
       failOnStartupError,
     };
   }
@@ -81,20 +119,55 @@ export function toMcpClientConfig(serverName, oafConfig, { failOnStartupError = 
 }
 
 /**
- * OAF permissions.tools 三态收集（AF 语义：MCP 显式规则 > frontmatter 声明 > 自动放行）。
+ * OAF permissions.tools 三态收集（AF 语义：allow | ask | deny；MCP 显式规则 > frontmatter 声明 > 自动放行；
+ * 同时合并 frontmatter.deniedTools 到 deny 集合）。
  */
 export function parsePermissionTools(frontmatter, oafMcpConfigs = []) {
   const allow = new Set();
   const ask = new Set();
+  const deny = new Set();
+  const applyState = (tool, rawState) => {
+    const name = String(tool ?? '').trim();
+    const state = String(rawState ?? '').trim().toLowerCase();
+    if (!name || (state !== 'allow' && state !== 'ask' && state !== 'deny')) return;
+    allow.delete(name);
+    ask.delete(name);
+    deny.delete(name);
+    if (state === 'allow') allow.add(name);
+    else if (state === 'ask') ask.add(name);
+    else deny.add(name);
+  };
   const collect = (tools) => {
     for (const [tool, state] of Object.entries(tools ?? {})) {
-      if (state === 'ask') ask.add(tool);
-      else if (state === 'allow') allow.add(tool);
+      applyState(tool, state);
     }
   };
   collect(frontmatter?.config?.permission?.tools);
   for (const cfg of oafMcpConfigs) collect(cfg?.permissions?.tools);
-  return { allow, ask };
+  const fmDenied = Array.isArray(frontmatter?.deniedTools) ? frontmatter.deniedTools : [];
+  for (const tool of fmDenied) {
+    applyState(tool, 'deny');
+  }
+  return { allow, ask, deny };
+}
+
+/** 解析 AGENTS.md frontmatter 中的配置标志（permissionMode / requireConfirmation / sandboxEnabled / deniedTools）。 */
+export function parseOafConfigFlags(frontmatter, permission = { allow: new Set(), ask: new Set(), deny: new Set() }) {
+  const cfg = frontmatter?.config ?? {};
+  const rawMode = cfg?.permission?.mode;
+  const permissionMode = rawMode != null && String(rawMode).trim() !== '' ? String(rawMode).trim() : null;
+  const rawConfirm = cfg?.require_confirmation ?? cfg?.requireConfirmation;
+  const requireConfirmation = rawConfirm === true || String(rawConfirm ?? '').trim().toLowerCase() === 'true';
+  const rawSandbox = cfg?.sandbox?.enabled;
+  const sandboxEnabled = rawSandbox === true || String(rawSandbox ?? '').trim().toLowerCase() === 'true';
+  const deniedTools = new Set(permission?.deny ?? []);
+  if (Array.isArray(frontmatter?.deniedTools)) {
+    for (const t of frontmatter.deniedTools) {
+      const name = String(t ?? '').trim();
+      if (name) deniedTools.add(name);
+    }
+  }
+  return { permissionMode, requireConfirmation, sandboxEnabled, deniedTools };
 }
 
 /**
@@ -121,7 +194,7 @@ export function loadActiveMcp(serverDir) {
 
 /** 每个 MCP server 的展示元数据（/mcp、/tools、ui 元数据来源）。
  *  ui.app_only 三形态：true（整 server）/ {tool: uiRef}（逐工具）/ 缺省。 */
-export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
+export function summarizeMcpServer(oafConfig, { activeMcp = null, env = process.env } = {}) {
   const uiTools = oafConfig?.ui?.tools ?? {};
   const uiMap = {};
   for (const [tool, ref] of Object.entries(uiTools)) {
@@ -139,6 +212,13 @@ export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
   }
   // userHeaders 双通道统一解析（headers / arguments 两节；AF parseUserHeaderRule 同口径）
   const userHeaders = parseUserHeaderRule(oafConfig?.userHeaders);
+  const csp = oafConfig?.ui?.csp ?? {};
+  const rawConnectDomains = Array.isArray(csp.connectDomains)
+    ? csp.connectDomains
+    : (Array.isArray(csp.connect_domains) ? csp.connect_domains : []);
+  const rawResourceDomains = Array.isArray(csp.resourceDomains)
+    ? csp.resourceDomains
+    : (Array.isArray(csp.resource_domains) ? csp.resource_domains : []);
   return {
     server: String(oafConfig?.server ?? ''),
     vendor: String(oafConfig?.vendor ?? ''),
@@ -153,12 +233,12 @@ export function summarizeMcpServer(oafConfig, { activeMcp = null } = {}) {
     /** 结果直返的工具（config.yaml direct_return.tools）：输出直接呈现给用户，本轮不再调模型 */
     directReturn: new Set((Array.isArray(oafConfig?.direct_return?.tools) ? oafConfig.direct_return.tools : []).map(String)),
     userHeaders,
-    /** 连接静态凭据（config connection.headers；AF auth.token——仅发现/连接，调用期被用户级值覆盖） */
-    staticHeaders: oafConfig?.connection?.headers && typeof oafConfig.connection.headers === 'object' ? { ...oafConfig.connection.headers } : {},
-    /** 卡片资源 CSP 域名白名单（config ui.csp.connectDomains / resourceDomains；AF UiCsp） */
+    /** 连接静态凭据（config connection.headers + auth.token，含 ${ENV_VAR} 插值；仅发现/连接，调用期被用户级值覆盖） */
+    staticHeaders: resolveMcpStaticHeaders(oafConfig, env),
+    /** 卡片资源 CSP 域名白名单（兼容 camelCase connectDomains/resourceDomains 与 snake_case connect_domains/resource_domains；AF UiCsp） */
     uiCsp: {
-      connectDomains: Array.isArray(oafConfig?.ui?.csp?.connectDomains) ? oafConfig.ui.csp.connectDomains.map(String) : [],
-      resourceDomains: Array.isArray(oafConfig?.ui?.csp?.resourceDomains) ? oafConfig.ui.csp.resourceDomains.map(String) : [],
+      connectDomains: rawConnectDomains.map(String),
+      resourceDomains: rawResourceDomains.map(String),
     },
   };
 }
@@ -296,19 +376,47 @@ export async function directMcpResourceRead(url, uri, { staticHeaders = {}, time
 }
 
 /** 扫描 configDir/skills 目录下的 SKILL.md（声明 ∪ 目录事实，目录缺失返回空）。 */
-export function scanSkills(dir) {
+export function scanSkills(dir, declaredSkills = []) {
   const skillsDir = join(dir, 'skills');
   if (!existsSync(skillsDir)) return [];
+  const declaredMap = new Map();
+  if (Array.isArray(declaredSkills)) {
+    for (const item of declaredSkills) {
+      if (typeof item === 'string') {
+        const key = item.trim();
+        if (key) declaredMap.set(key, { name: key, required: false });
+      } else if (item && typeof item === 'object') {
+        const key = String(item.name ?? '').trim();
+        if (key) declaredMap.set(key, item);
+      }
+    }
+  }
   const out = [];
   for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const skillPath = join(skillsDir, entry.name, 'SKILL.md');
-    if (!existsSync(skillPath)) {
-      out.push({ name: entry.name, displayName: '', description: '', version: '', source: 'local-dynamic', dynamic: true, declaredButMissing: false });
-      continue;
+    const hasSkillMd = existsSync(skillPath);
+    const meta = hasSkillMd
+      ? parseSkillMarkdown(readFileSync(skillPath, 'utf8'), entry.name)
+      : { name: entry.name, displayName: '', description: '', version: '' };
+    const declared = declaredMap.get(meta.name) ?? declaredMap.get(entry.name) ?? null;
+    if (declared) {
+      out.push({
+        ...meta,
+        source: declared.source ? String(declared.source) : 'local',
+        dynamic: false,
+        required: Boolean(declared.required),
+        declaredButMissing: false,
+      });
+    } else {
+      out.push({
+        ...meta,
+        source: 'local-dynamic',
+        dynamic: true,
+        required: false,
+        declaredButMissing: false,
+      });
     }
-    const meta = parseSkillMarkdown(readFileSync(skillPath, 'utf8'), entry.name);
-    out.push({ ...meta, source: 'local-dynamic', dynamic: false, declaredButMissing: false });
   }
   return out;
 }
@@ -364,6 +472,9 @@ export function loadPackageSnapshot(configDir, { mcpRequired = false } = {}) {
     }
   }
 
+  const permission = parsePermissionTools(frontmatter, oafMcpConfigs);
+  const { permissionMode, requireConfirmation, sandboxEnabled, deniedTools } = parseOafConfigFlags(frontmatter, permission);
+
   return {
     frontmatter,
     body,
@@ -371,8 +482,12 @@ export function loadPackageSnapshot(configDir, { mcpRequired = false } = {}) {
     slug: frontmatter.slug ?? '',
     mcpEntries,
     mcpMeta,
-    permission: parsePermissionTools(frontmatter, oafMcpConfigs),
-    skills: scanSkills(configDir),
+    permission,
+    permissionMode,
+    requireConfirmation,
+    sandboxEnabled,
+    deniedTools,
+    skills: scanSkills(configDir, frontmatter?.skills),
   };
 }
 
@@ -393,7 +508,11 @@ class OafLoaderService extends Service {
     this.promptText = '';
     this.agentName = '';
     this.slug = '';
-    this.permission = { allow: new Set(), ask: new Set() };
+    this.permission = { allow: new Set(), ask: new Set(), deny: new Set() };
+    this.permissionMode = null;
+    this.requireConfirmation = false;
+    this.sandboxEnabled = false;
+    this.deniedTools = new Set();
     /** 裸名别名透传中的内层放行（qualified 名一次性）：审批已在裸名层完成，内层不再重复 ask。 */
     this.rawAliasBypass = new Set();
     /** server 名 → 展示元数据（summarizeMcpServer）。 */
@@ -446,6 +565,10 @@ class OafLoaderService extends Service {
       }
       this.mcpServers = [...this._mcpFibers.keys()];
       this.permission = snapshot.permission;
+      this.permissionMode = snapshot.permissionMode;
+      this.requireConfirmation = snapshot.requireConfirmation;
+      this.sandboxEnabled = snapshot.sandboxEnabled;
+      this.deniedTools = snapshot.deniedTools;
       this.skills = snapshot.skills;
     } else {
       // 无 AGENTS.md 时仅扫描 mcp-configs 与 skills（兼容最小夹具）
@@ -471,7 +594,12 @@ class OafLoaderService extends Service {
       }
       this.mcpServers = [...this._mcpFibers.keys()];
       this.permission = parsePermissionTools(this.frontmatter, oafMcpConfigs);
-      this.skills = scanSkills(dir);
+      const flags = parseOafConfigFlags(this.frontmatter, this.permission);
+      this.permissionMode = flags.permissionMode;
+      this.requireConfirmation = flags.requireConfirmation;
+      this.sandboxEnabled = flags.sandboxEnabled;
+      this.deniedTools = flags.deniedTools;
+      this.skills = scanSkills(dir, this.frontmatter?.skills);
     }
     this._fingerprint = scanConfigFingerprint(dir);
     // 可选定时扫描（AF oaf-dynamic-reload-plan §3.2：默认关闭，AGENT_RELOAD_POLL_SECONDS > 0 开启）
@@ -713,6 +841,7 @@ class OafLoaderService extends Service {
     }
     this.mcpServers = [...this._mcpFibers.keys()];
     this.permission = snapshot.permission;
+    this.deniedTools = snapshot.deniedTools;
     this.registerRawAliases();
     this._fingerprint = scanConfigFingerprint(dir);
     return { scope: 'mcp', fingerprintChanged: true, agentRebuilt: false, mcpServers: detail, error: null };
@@ -752,6 +881,7 @@ class OafLoaderService extends Service {
       this.mcpMeta.set(entry.serverName, entry.meta);
       this.mcpServers = [...this._mcpFibers.keys()];
       this.permission = snapshot.permission;
+      this.deniedTools = snapshot.deniedTools;
       this.registerRawAliases();
       this._fingerprint = scanConfigFingerprint(dir);
     }
@@ -824,6 +954,10 @@ class OafLoaderService extends Service {
     this.agentName = snapshot.agentName;
     this.slug = snapshot.slug;
     this.permission = snapshot.permission;
+    this.permissionMode = snapshot.permissionMode;
+    this.requireConfirmation = snapshot.requireConfirmation;
+    this.sandboxEnabled = snapshot.sandboxEnabled;
+    this.deniedTools = snapshot.deniedTools;
     this.skills = snapshot.skills;
     this.mcpMeta = snapshot.mcpMeta;
     this.mcpServers = [...this._mcpFibers.keys()];

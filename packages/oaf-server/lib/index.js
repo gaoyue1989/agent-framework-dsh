@@ -41,7 +41,7 @@ import { managedRouteFromConfig } from '@oaf/oaf-llm';
 import { SandboxLifecycleManager } from '@oaf/oaf-tools/sandbox-world';
 import { createSandboxTools, OPEN_SANDBOX_IMAGE_DEFAULT, resolveInSandboxWorkspace } from '@oaf/oaf-tools/sandbox-tools';
 import { createSandbox, deleteSandbox, renewExpiration, pingAlive, uploadFile, downloadFile, fileInfo, execCommand } from '@oaf/oaf-tools/opensandbox-client';
-import { accessSync, constants, readFileSync, existsSync, readdirSync, statSync, lstatSync } from 'node:fs';
+import { accessSync, constants, readFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, lstatSync, writeFileSync } from 'node:fs';
 import { externalBase, externalUrlAllowlisted, forwardedPrefix, safeLocationPrefix } from '@oaf/oaf-contract/external-url';
 import { buildZip, sanitizeEntryBase } from '@oaf/oaf-contract/zip-writer';
 import { isMcpToolHidden } from '@oaf/oaf-contract/mcp-visibility';
@@ -71,9 +71,9 @@ import { ModelCatalog, ModelConfigStore, SYSTEM_MODEL_ID, blankToNull, isSystemS
 import { JevMissingToolJudgeClient } from './guard-judge-client.js';
 import { GUARD_JUDGE_LOG_DDL, GuardJudgeLogStore } from './guard-judge-log.js';
 import { MissingToolGuard, readMissingToolGuardConfig } from './missing-tool-guard.js';
-import { SkillStateStore, UserSkillStore, filterSkillNamesByWhitelist, injectSkillReferences, isValidSkillName,
-  isValidUserId, isValidSkillFilePath, normalizeSkillWhitelist, parseSkillFrontmatter, parseSkillReferences,
-  parseSkillsQueryParam, stripInjectedSkills } from './user-skills.js';
+import { SkillStateStore, UserSkillStore, filterSkillNamesByWhitelist, injectSkillReferences, isDeletableSkillName,
+  isValidSkillName, isValidUserId, isValidSkillFilePath, normalizeSkillWhitelist, parseSkillFrontmatter,
+  parseSkillReferences, parseSkillsQueryParam, stripInjectedSkills } from './user-skills.js';
 import { SandboxBindingStore } from './sandbox-binding-store.js';
 import { DbSandboxLifecycleManager, parseJvmProp } from './sandbox-lifecycle.js';
 import { resultStateOf } from './history-nodes.js';
@@ -442,6 +442,21 @@ export const MIGRATIONS = [
     version: 19,
     name: 'oaf-server-guard-judge-log-v19',
     sql: [GUARD_JUDGE_LOG_DDL],
+  },
+  {
+    version: 20,
+    name: 'oaf-server-user-skill-disabled-v20',
+    sql: [
+      `SET @ddl_us_disabled = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_skill'
+           AND COLUMN_NAME = 'disabled') = 0,
+        'ALTER TABLE user_skill ADD COLUMN disabled TINYINT(1) NOT NULL DEFAULT 0 AFTER deleted',
+        'SELECT 1')`,
+      'PREPARE stmt_us_disabled FROM @ddl_us_disabled',
+      'EXECUTE stmt_us_disabled',
+      'DEALLOCATE PREPARE stmt_us_disabled',
+    ],
   },
 ];
 /** AF ChatStreamController 的排队参数（AGENT_QUEUE_TIMEOUT_SECONDS 可调等待上限） */
@@ -1106,11 +1121,43 @@ function safeParse(text) {
   try { return JSON.parse(text ?? '{}'); } catch { return {}; }
 }
 
-export function validateUpload(fileName, mime, size) {
+/** 本地文件存储目录：FILE_STORAGE_LOCAL_DIR > OAF_FILES_DIR > /data/files（不可写时安全回退 /tmp/oaf-dsh-files）。 */
+export function resolveFileStorageDir(env = process.env) {
+  const configured = String(env.FILE_STORAGE_LOCAL_DIR || env.OAF_FILES_DIR || '').trim();
+  const preferred = configured || '/data/files';
+  try {
+    mkdirSync(preferred, { recursive: true });
+    accessSync(preferred, constants.W_OK);
+    return preferred;
+  } catch {
+    const fallback = '/tmp/oaf-dsh-files';
+    try { mkdirSync(fallback, { recursive: true }); } catch { /* ignore */ }
+    return fallback;
+  }
+}
+
+export function validateUpload(fileName, mime, size, env = process.env) {
   if (size === 0) return { status: 400, error: 'no_file_uploaded' };
-  if (size > MAX_UPLOAD_BYTES) return { status: 413, error: 'file_too_large' };
+  const rawMaxMb = Number(env.FILE_UPLOAD_MAX_MB);
+  const maxMb = Number.isFinite(rawMaxMb) && rawMaxMb > 0 ? rawMaxMb : 20;
+  const maxBytes = Math.trunc(maxMb * 1024 * 1024);
+  if (size > maxBytes) return { status: 413, ...fileTooLargeError(maxMb) };
   const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
   if (DANGEROUS_EXT.has(ext)) return { status: 400, error: 'extension_mime_mismatch' };
+  const rawAllowedMime = String(env.FILE_UPLOAD_ALLOWED_MIME ?? '').trim();
+  if (rawAllowedMime) {
+    const patterns = rawAllowedMime.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const normMime = String(mime ?? '').split(';')[0].trim().toLowerCase();
+    const matched = patterns.some((p) => {
+      if (p === '*' || p === '*/*') return true;
+      if (p.endsWith('/*')) return normMime.startsWith(p.slice(0, -1));
+      return normMime === p;
+    });
+    if (!matched) return { status: 415, error: 'unsupported_file_type' };
+    const rule = MIME_RULES.find((r) => r.test(normMime));
+    if (rule && !rule.exts.includes(ext)) return { status: 400, error: 'extension_mime_mismatch' };
+    return null;
+  }
   const allowed = MIME_RULES.some((r) => r.test(mime));
   if (!allowed) return { status: 415, error: 'unsupported_file_type' };
   const rule = MIME_RULES.find((r) => r.test(mime));
@@ -1194,6 +1241,16 @@ class OafServerService extends Service {
     };
   }
 
+  /** 沙箱开关：已装配 sandboxWorld 或 SANDBOX_ENABLED env 优先，未设 env 时回落 config.sandbox.enabled / frontmatter.config.sandbox.enabled。 */
+  isSandboxEnabled() {
+    if (this.sandboxWorld) return true;
+    const envVal = process.env.SANDBOX_ENABLED;
+    if (envVal != null && String(envVal).trim() !== '') {
+      return ['true', '1', 'yes', 'on'].includes(String(envVal).trim().toLowerCase());
+    }
+    return Boolean(this.config?.sandbox?.enabled || this.ctx?.oafLoader?.frontmatter?.config?.sandbox?.enabled);
+  }
+
   /** SSE 心跳间隔（毫秒） */
   get heartbeatMs() {
     return (this.config.heartbeatIntervalSeconds ?? 20) * 1000;
@@ -1233,7 +1290,7 @@ class OafServerService extends Service {
     this.intent = new TurnIntentStore(this.pool);
     this.contextStore = new SessionContextStore(this.pool);
     // 沙箱执行世界（AF SANDBOX_ENABLED 档）：生命周期管理器 + OpenSandbox 客户端 + T3 续期定时
-    if (['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase())) {
+    if (this.isSandboxEnabled()) {
       this.sandboxWorld = this.initSandboxWorld();
       this.sandboxTimer = setInterval(() => {
         this.sandboxRenewPass().catch((err) => console.warn('[sandbox] renew pass failed:', err?.message ?? err));
@@ -2908,7 +2965,12 @@ class OafServerService extends Service {
     const baseUrl = rawBase === '' ? '' : (/^https?:\/\//.test(rawBase) ? rawBase : `http://${rawBase}`);
     const apiKey = String(process.env.OPENSANDBOX_API_KEY ?? '');
     const execdPort = Number(process.env.OPEN_SANDBOX_EXECD_PORT ?? 44772);
-    const client = { baseUrl, apiKey, execdPort, image: process.env.OPENSANDBOX_IMAGE ?? OPEN_SANDBOX_IMAGE_DEFAULT };
+    const client = {
+      baseUrl,
+      apiKey,
+      execdPort,
+      image: process.env.SANDBOX_IMAGE || process.env.OPENSANDBOX_IMAGE || OPEN_SANDBOX_IMAGE_DEFAULT,
+    };
     const lifecycleRaw = String(process.env.SANDBOX_LIFECYCLE_ENABLED ?? 'true').trim().toLowerCase();
     const lifecycleEnabled = !['false', '0', 'no', 'off'].includes(lifecycleRaw);
     const graceFloorSeconds = parseJvmProp(
@@ -3561,6 +3623,7 @@ class OafServerService extends Service {
     const l4Rows = new Map();
     if (!isJavaBlank(userId) && this.userSkillStore) {
       for (const row of await this.userSkillStore.listSkills(userId)) {
+        if (row.enabled === false) continue;
         enabledNames.add(row.name);
         l4Rows.set(row.name, row.content);
       }
@@ -3644,9 +3707,97 @@ class OafServerService extends Service {
     }
   }
 
+  /** 解析当前包内 skills 根目录（configDir/skills），未配置返回 null。 */
+  skillsDirFor() {
+    const configDir = this.ctx?.oafLoader?.configDir || this.ctx?.oafLoader?.config?.configDir || process.env.AGENT_CONFIG_DIR || null;
+    return configDir ? path.join(configDir, 'skills') : null;
+  }
+
+  /** 检查 skills 目录是否只读（目录不存在时向上找最近存在祖先检查写权限）。 */
+  isSkillsDirReadOnly(skillsDir) {
+    if (!skillsDir) return true;
+    let probe = skillsDir;
+    while (probe && !existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    try {
+      accessSync(probe, constants.W_OK);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** 在 skillsDir 下定位技能目录（先按目录名精确匹配，再按 SKILL.md frontmatter name 回退匹配；防路径穿越）。 */
+  resolveSkillDir(skillsDir, name) {
+    if (!skillsDir || !isDeletableSkillName(name)) return null;
+    const absRoot = path.resolve(skillsDir);
+    if (!existsSync(absRoot)) return null;
+    const direct = path.resolve(absRoot, name);
+    if (direct.startsWith(`${absRoot}${path.sep}`) && existsSync(direct)) {
+      try {
+        if (statSync(direct).isDirectory()) return direct;
+      } catch { /* fall through */ }
+    }
+    try {
+      for (const entry of readdirSync(absRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        const candidate = path.join(absRoot, entry.name);
+        const mdPath = path.join(candidate, 'SKILL.md');
+        if (!existsSync(mdPath)) continue;
+        try {
+          const text = readFileSync(mdPath, 'utf8').replace(/^\uFEFF/, '');
+          if (text.startsWith('---')) {
+            const end = text.indexOf('\n---', 3);
+            if (end >= 0) {
+              const m = /^name:\s*(.*)$/m.exec(text.slice(3, end));
+              const fmName = m ? m[1].trim().replace(/^['"]|['"]$/g, '').trim() : '';
+              if (fmName === name) return candidate;
+            }
+          }
+        } catch { /* skip unreadable */ }
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  /** 判断技能元数据是否标记为只读包内技能（只读标志或非 local-dynamic 且非 dynamic）。 */
+  isReadOnlySkillMeta(skill) {
+    if (!skill) return false;
+    if (skill.readOnly === true || skill.writable === false) return true;
+    if (skill.source && skill.source !== 'local-dynamic' && !skill.dynamic) return true;
+    return false;
+  }
+
+  /** 递归收集目录下所有文件条目（跳过符号链接与隐藏元数据，用于 buildZip）。 */
+  collectSkillZipEntries(skillDir, prefixName) {
+    const entries = [];
+    const maxDepth = 8;
+    const walk = (dir, depth) => {
+      if (depth > maxDepth) return;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.')) continue;
+        const full = path.join(dir, entry.name);
+        let st;
+        try { st = lstatSync(full); } catch { continue; }
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          walk(full, depth + 1);
+        } else if (st.isFile()) {
+          const rel = path.relative(skillDir, full).split(path.sep).join('/');
+          entries.push({ name: `${prefixName}/${rel}`, data: readFileSync(full) });
+        }
+      }
+    };
+    walk(skillDir, 0);
+    return entries;
+  }
+
   async handleSkills(req, res) {
-    const path = requestPath(req);
-    const sub = path.replace(/^\/skills\/?/, '');
+    const reqPath = requestPath(req);
+    const sub = reqPath.replace(/^\/skills\/?/, '');
     const segments = sub === '' ? [] : sub.split('/').map((seg) => decodeURIComponent(seg));
     const method = req.method === 'HEAD' ? 'GET' : req.method;
     const q = new URL(req.url, 'http://x').searchParams;
@@ -3659,7 +3810,12 @@ class OafServerService extends Service {
         const list = (this.ctx.oafLoader?.skills ?? [])
           .filter((s) => s?.name && s.enabled !== false && !disabled.has(s.name))
           .filter((s) => allow == null || allow.has(s.name))
-          .map((s) => ({ ...s, enabled: true }));
+          .map((s) => ({
+            ...s,
+            enabled: true,
+            required: Boolean(s.required ?? false),
+            dynamic: s.source === 'local-dynamic' || Boolean(s.dynamic),
+          }));
         return json(200, list);
       }
       // GET /skills/available —— 全局目录 + L4 合并（userId 空 = 全局；支持 ?skills= 白名单）
@@ -3672,6 +3828,7 @@ class OafServerService extends Service {
         if (!isJavaBlank(userId) && this.userSkillStore) {
           const rows = await this.userSkillStore.listSkills(userId);
           for (const row of rows) {
+            if (row.enabled === false) continue;
             const brief = parseSkillFrontmatter(row.content);
             briefs[row.name] = { description: brief.description, displayName: brief.displayName };
           }
@@ -3690,7 +3847,10 @@ class OafServerService extends Service {
         const briefs = this.catalogBriefs(disabled);
         const enabledNames = new Set(Object.keys(briefs));
         if (!isJavaBlank(userId) && this.userSkillStore) {
-          for (const row of await this.userSkillStore.listSkills(userId)) enabledNames.add(row.name);
+          for (const row of await this.userSkillStore.listSkills(userId)) {
+            if (row.enabled === false) continue;
+            enabledNames.add(row.name);
+          }
         }
         const allKnown = new Set(enabledNames);
         for (const skill of this.ctx.oafLoader?.skills ?? []) if (skill?.name) allKnown.add(skill.name);
@@ -3703,28 +3863,48 @@ class OafServerService extends Service {
         const disabled = await this.skillStateStore.disabledSet();
         return json(200, (this.ctx.oafLoader?.skills ?? []).map((s) => ({ name: s?.name, enabled: !disabled.has(s?.name) })));
       }
-      // PUT /skills/{name}/toggle —— 包内开关翻转
-      if (segments.length === 2 && segments[1] === 'toggle' && method === 'PUT') {
-        return json(200, { name: segments[0], enabled: await this.skillStateStore.toggle(segments[0]) });
+      // POST /skills/upload —— 单文件 multipart zip 上传（复用 skill-batch 解压校验逻辑）
+      if (segments.length === 1 && segments[0] === 'upload' && method === 'POST') {
+        const skillsDir = this.skillsDirFor();
+        const readOnly = this.isSkillsDirReadOnly(skillsDir);
+        const rawMaxMb = Number(process.env.FILE_UPLOAD_REQUEST_MAX_MB ?? 420);
+        const requestMaxMb = Number.isFinite(rawMaxMb) && rawMaxMb > 0 ? rawMaxMb : 420;
+        const requestMaxBytes = Math.trunc(requestMaxMb * 1024 * 1024);
+        let body;
+        try {
+          body = await this.readBody(req, requestMaxBytes);
+        } catch (err) {
+          if (err?.statusCode === 413) {
+            return json(413, fileTooLargeError(requestMaxMb, { isRequestLimit: true }));
+          }
+          throw err;
+        }
+        let files = parseMultipartFiles(req.headers['content-type'], body, 'file');
+        if (!files || files.length === 0) {
+          files = parseMultipartFiles(req.headers['content-type'], body, null);
+        }
+        const single = Array.isArray(files) && files.length > 0 ? [files[0]] : [];
+        const result = processSkillBatchUpload(single, {
+          skillsDir,
+          readOnly,
+          tmpRoot: skillTempRootDir(process.env.AGENT_WORKSPACE_DIR),
+        });
+        if (!result.ok) return json(result.status, { error: result.error, message: result.message });
+        if (typeof this.ctx.oafLoader?.reload === 'function') {
+          await this.ctx.oafLoader.reload().catch(() => {});
+        }
+        return json(200, {
+          name: result.names[0],
+          names: result.names,
+          count: result.count,
+          revision: result.revision,
+          message: `上传成功: ${result.names[0]}`,
+        });
       }
       // POST /skills/batch —— 批量上传 Skill zip（AF SkillManageController.uploadBatch）
       if (segments.length === 1 && segments[0] === 'batch' && method === 'POST') {
-        const configDir = this.ctx.oafLoader?.config?.configDir;
-        const skillsDir = configDir ? path.join(configDir, 'skills') : null;
-        let readOnly = !skillsDir;
-        if (skillsDir) {
-          let probe = skillsDir;
-          while (probe && !existsSync(probe)) {
-            const parent = path.dirname(probe);
-            if (parent === probe) break;
-            probe = parent;
-          }
-          try {
-            accessSync(probe, constants.W_OK);
-          } catch {
-            readOnly = true;
-          }
-        }
+        const skillsDir = this.skillsDirFor();
+        const readOnly = this.isSkillsDirReadOnly(skillsDir);
         const rawMaxMb = Number(process.env.FILE_UPLOAD_REQUEST_MAX_MB ?? 420);
         const requestMaxMb = Number.isFinite(rawMaxMb) && rawMaxMb > 0 ? rawMaxMb : 420;
         const requestMaxBytes = Math.trunc(requestMaxMb * 1024 * 1024);
@@ -3760,6 +3940,22 @@ class OafServerService extends Service {
           return json(200, { userId: header, skills: await this.userSkillStore.listSkills(header), tombstones: await this.userSkillStore.listTombstones(header) });
         }
         if (!isValidSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        // PUT /skills/users/{name}/toggle —— 切换用户技能启停状态
+        if (segments.length === 3 && segments[2] === 'toggle' && method === 'PUT') {
+          if (typeof this.userSkillStore?.toggleSkill !== 'function') {
+            return json(501, { error: 'not_implemented', message: 'User skill toggle is not supported' });
+          }
+          const toggled = await this.userSkillStore.toggleSkill(header, name);
+          if (!toggled) {
+            return json(404, { error: 'not_found', message: `用户技能 '${name}' 不存在` });
+          }
+          return json(200, {
+            userId: header,
+            name,
+            enabled: toggled.enabled,
+            message: toggled.enabled ? '已启用' : '已禁用',
+          });
+        }
         // GET /skills/users/{name} —— 明细（L4 优先回落包内；两侧无 → 404）
         if (segments.length === 2 && method === 'GET') {
           const file = q.get('file');
@@ -3806,7 +4002,90 @@ class OafServerService extends Service {
           });
         }
       }
-      return sendNotFound(res, path);
+      // PUT /skills/{name}/toggle —— 包内开关翻转
+      if (segments.length === 2 && segments[1] === 'toggle' && method === 'PUT') {
+        return json(200, { name: segments[0], enabled: await this.skillStateStore.toggle(segments[0]) });
+      }
+      // GET /skills/{name}/content —— 读取技能 SKILL.md 内容
+      if (segments.length === 2 && segments[1] === 'content' && method === 'GET') {
+        const name = segments[0];
+        if (!isDeletableSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        const skillsDir = this.skillsDirFor();
+        const skillDir = this.resolveSkillDir(skillsDir, name);
+        const mdPath = skillDir ? path.join(skillDir, 'SKILL.md') : null;
+        if (!mdPath || !existsSync(mdPath)) {
+          return json(404, { error: 'not_found', message: `Skill '${name}' not found` });
+        }
+        return json(200, { name, content: readFileSync(mdPath, 'utf8') });
+      }
+      // PUT /skills/{name}/content —— 更新本地/动态技能 SKILL.md 内容（只读包内技能拒绝 403）
+      if (segments.length === 2 && segments[1] === 'content' && method === 'PUT') {
+        const name = segments[0];
+        if (!isDeletableSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        const skillsDir = this.skillsDirFor();
+        if (this.isSkillsDirReadOnly(skillsDir)) {
+          return json(403, { error: 'read_only', message: '当前技能目录为只读挂载，不支持修改系统技能' });
+        }
+        const meta = (this.ctx.oafLoader?.skills ?? []).find((s) => s?.name === name) ?? null;
+        if (this.isReadOnlySkillMeta(meta)) {
+          return json(403, { error: 'read_only', message: `Skill '${name}' is read-only and cannot be modified` });
+        }
+        const skillDir = this.resolveSkillDir(skillsDir, name);
+        if (!skillDir) {
+          return json(404, { error: 'not_found', message: `Skill '${name}' not found` });
+        }
+        const body = await readJson(req, 2 * 1024 * 1024);
+        const content = String(body.content ?? '');
+        if (isJavaBlank(content)) return json(400, { error: 'empty_content', message: 'content is required' });
+        writeFileSync(path.join(skillDir, 'SKILL.md'), content, 'utf8');
+        if (typeof this.ctx.oafLoader?.reload === 'function') {
+          await this.ctx.oafLoader.reload().catch(() => {});
+        }
+        return json(200, { name, updated: true, message: '保存成功' });
+      }
+      // GET /skills/{name}/download —— 打包下载技能目录 zip
+      if (segments.length === 2 && segments[1] === 'download' && method === 'GET') {
+        const name = segments[0];
+        if (!isDeletableSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        const skillsDir = this.skillsDirFor();
+        const skillDir = this.resolveSkillDir(skillsDir, name);
+        if (!skillDir) {
+          return json(404, { error: 'not_found', message: `Skill '${name}' not found` });
+        }
+        const entries = this.collectSkillZipEntries(skillDir, sanitizeEntryBase(name));
+        const zipBuf = buildZip(entries);
+        const zipName = `${sanitizeEntryBase(name)}.zip`;
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${zipName}"; filename*=UTF-8''${javaUrlEncode(`${name}.zip`)}`,
+          'Content-Length': zipBuf.length,
+          'X-Content-Type-Options': 'nosniff',
+        });
+        return res.end(req.method === 'HEAD' ? undefined : zipBuf);
+      }
+      // DELETE /skills/{name} —— 删除动态技能目录（只读包内技能拒绝 403）
+      if (segments.length === 1 && method === 'DELETE') {
+        const name = segments[0];
+        if (!isDeletableSkillName(name)) return json(400, { error: 'invalid_name', message: '无效的 Skill 名称' });
+        const skillsDir = this.skillsDirFor();
+        if (this.isSkillsDirReadOnly(skillsDir)) {
+          return json(403, { error: 'read_only', message: '当前技能目录为只读挂载，不支持删除系统技能' });
+        }
+        const meta = (this.ctx.oafLoader?.skills ?? []).find((s) => s?.name === name) ?? null;
+        if (this.isReadOnlySkillMeta(meta)) {
+          return json(403, { error: 'read_only', message: `Skill '${name}' is read-only and cannot be deleted` });
+        }
+        const skillDir = this.resolveSkillDir(skillsDir, name);
+        if (!skillDir) {
+          return json(404, { error: 'not_found', message: `Skill '${name}' not found` });
+        }
+        rmSync(skillDir, { recursive: true, force: true });
+        if (typeof this.ctx.oafLoader?.reload === 'function') {
+          await this.ctx.oafLoader.reload().catch(() => {});
+        }
+        return json(200, { name, deleted: true, message: '删除成功' });
+      }
+      return sendNotFound(res, reqPath);
     } catch (err) {
       return sendHttpError(res, err);
     }
@@ -3871,30 +4150,31 @@ class OafServerService extends Service {
 
   /** GET /debug/config/env：运行环境配置（敏感值脱敏）。 */
   handleDebugConfigEnv(_req, res) {
+    const numEnv = (val, def) => (val != null && String(val).trim() !== '' ? Number(val) : def);
     return sendJson(res, 200, {
       llm: {
         api_key: OafServerService.maskSecret(process.env.LLM_API_KEY),
         model_id: process.env.LLM_MODEL_ID ?? this.config.systemModel ?? '',
         base_url: process.env.LLM_BASE_URL ?? '',
         provider: process.env.LLM_PROVIDER ?? 'openai',
-        temperature: Number(process.env.LLM_TEMPERATURE ?? 0.7),
-        max_tokens: Number(process.env.LLM_MAX_TOKENS ?? 4096),
-        timeout: Number(process.env.LLM_TIMEOUT ?? 120),
+        temperature: numEnv(process.env.LLM_TEMPERATURE, 0.3),
+        max_tokens: numEnv(process.env.LLM_MAX_TOKENS, 16384),
+        timeout: numEnv(process.env.LLM_TIMEOUT, 120),
         structured_output_mode: resolveStructuredOutputMode(process.env.LLM_STRUCTURED_OUTPUT_MODE),
         fallback_model_id: process.env.LLM_FALLBACK_MODEL_ID ?? '',
       },
       server: {
         host: process.env.SERVER_HOST ?? '0.0.0.0',
-        port: Number(process.env.SERVER_PORT ?? 8080),
+        port: numEnv(process.env.SERVER_PORT, 8100),
       },
       checkpoint: {
         jdbc_url: process.env.CHECKPOINT_JDBC_URL ?? '',
         username: process.env.CHECKPOINT_USERNAME ?? '',
         password: OafServerService.maskSecret(process.env.CHECKPOINT_PASSWORD),
-        table_prefix: process.env.CHECKPOINT_TABLE_PREFIX ?? '',
+        table_prefix: process.env.AGENT_DB_TABLE_PREFIX || process.env.CHECKPOINT_TABLE_PREFIX || '',
       },
-      config_dir: this.ctx?.oafLoader?.configDir ?? process.env.AGENT_CONFIG_DIR ?? '',
-      storage_dir: process.env.FILE_STORAGE_LOCAL_DIR ?? '',
+      config_dir: this.ctx?.oafLoader?.configDir || this.ctx?.oafLoader?.config?.configDir || process.env.AGENT_CONFIG_DIR || '/config',
+      storage_dir: process.env.FILE_STORAGE_LOCAL_DIR || process.env.OAF_FILES_DIR || '/data/files',
     });
   }
 
@@ -3910,12 +4190,24 @@ class OafServerService extends Service {
       version: m?.version ?? '',
       required: Boolean(m?.required),
     }));
-    const subAgents = (fm.subAgents ?? []).map((a) => ({
-      agent: a?.agent ?? '',
-      role: a?.role ?? '',
+    const rawSubAgents = fm.agents ?? fm.subAgents ?? [];
+    const subAgents = (Array.isArray(rawSubAgents) ? rawSubAgents : []).map((a) => ({
+      agent: a?.agent ?? a?.name ?? '',
+      role: a?.role ?? a?.description ?? '',
       required: Boolean(a?.required),
       delegations: Array.isArray(a?.delegations) ? a.delegations : [],
     }));
+    const model = fm.model
+      ? (typeof fm.model === 'string'
+        ? { provider: '', name: fm.model }
+        : { provider: fm.model.provider ?? '', name: fm.model.name ?? '' })
+      : null;
+    const rc = fm.runtimeConfig ?? fm.config ?? null;
+    const runtimeConfig = rc ? {
+      temperature: rc.temperature ?? null,
+      maxTokens: rc.maxTokens ?? rc.max_tokens ?? null,
+      requireConfirmation: Boolean(fm.config?.require_confirmation ?? fm.runtimeConfig?.requireConfirmation),
+    } : null;
     return sendJson(res, 200, {
       name: fm.name ?? this.config.name ?? this.config.agentName ?? '',
       vendorKey: fm.vendorKey ?? '',
@@ -3931,12 +4223,8 @@ class OafServerService extends Service {
       skills,
       mcpServers,
       subAgents,
-      model: fm.model ? { provider: fm.model.provider ?? '', name: fm.model.name ?? '' } : null,
-      runtimeConfig: fm.runtimeConfig ? {
-        temperature: fm.runtimeConfig.temperature ?? null,
-        maxTokens: fm.runtimeConfig.maxTokens ?? null,
-        requireConfirmation: Boolean(fm.runtimeConfig.requireConfirmation),
-      } : null,
+      model,
+      runtimeConfig,
     });
   }
 
@@ -4021,14 +4309,14 @@ class OafServerService extends Service {
 
   /** GET /debug/sandbox：沙箱配置回显。 */
   handleDebugSandbox(_req, res) {
-    const enabled = Boolean(this.sandboxWorld)
-      || ['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase());
+    const numEnv = (val, def) => (val != null && String(val).trim() !== '' ? Number(val) : def);
+    const enabled = this.isSandboxEnabled();
     return sendJson(res, 200, {
       enabled,
-      image: process.env.SANDBOX_IMAGE ?? OPEN_SANDBOX_IMAGE_DEFAULT,
-      timeout_minutes: Number(process.env.SANDBOX_TIMEOUT_MINUTES ?? 30),
-      memory_mb: Number(process.env.SANDBOX_MEMORY_MB ?? 2048),
-      cpu_count: Number(process.env.SANDBOX_CPU_COUNT ?? 2),
+      image: process.env.SANDBOX_IMAGE || process.env.OPENSANDBOX_IMAGE || OPEN_SANDBOX_IMAGE_DEFAULT,
+      timeout_minutes: numEnv(process.env.SANDBOX_TIMEOUT_MINUTES, 30),
+      memory_mb: numEnv(process.env.SANDBOX_MEMORY_MB, 1024),
+      cpu_count: numEnv(process.env.SANDBOX_CPU_COUNT, 1),
       server_url: process.env.OPENSANDBOX_SERVER_URL ?? '',
       api_key_configured: Boolean(String(process.env.OPENSANDBOX_API_KEY ?? '').trim()),
     });
@@ -4036,10 +4324,13 @@ class OafServerService extends Service {
 
   /** GET /debug/workspace：本地工作目录文件列表（深度 6 / 最多 500 项，跳过符号链接与 .skills-cache）。 */
   handleDebugWorkspace(_req, res) {
-    const baseDir = process.env.WORKSPACE_BASE_DIR || process.cwd();
+    const baseDir = process.env.AGENT_WORKSPACE_DIR
+      || process.env.WORKSPACE_BASE_DIR
+      || this.ctx?.oafLoader?.configDir
+      || this.ctx?.oafLoader?.config?.configDir
+      || process.cwd();
     const wsRoot = path.join(baseDir, '.agentscope', 'workspace');
-    const sandboxMode = Boolean(this.sandboxWorld)
-      || ['true', '1', 'yes', 'on'].includes(String(process.env.SANDBOX_ENABLED ?? '').trim().toLowerCase());
+    const sandboxMode = this.isSandboxEnabled();
     if (!existsSync(wsRoot)) {
       return sendJson(res, 200, {
         exists: false,
@@ -4231,7 +4522,7 @@ class OafServerService extends Service {
         tools: loader?.frontmatter?.tools ?? [],
         skills: (loader?.frontmatter?.skills ?? []).length,
         mcp: loader?.mcpServers?.length ?? 0,
-        sub_agents: (loader?.frontmatter?.subAgents ?? []).length,
+        sub_agents: (loader?.frontmatter?.agents ?? loader?.frontmatter?.subAgents ?? []).length,
       },
       endpoints: this.endpointsMap(prefix),
     };
@@ -4260,9 +4551,14 @@ class OafServerService extends Service {
       a2a_job: this.a2aJobService ? this.a2aJobService.metadataStatus() : { enabled: false },
     };
     if (includeDetails) {
-      body.tools = loader?.frontmatter?.tools ?? [];
-      body.subAgents = loader?.frontmatter?.subAgents ?? [];
-      body.model = { provider: 'openai', name: '', embedding: '' };
+      const fm = loader?.frontmatter ?? {};
+      body.tools = fm.tools ?? [];
+      body.subAgents = fm.agents ?? fm.subAgents ?? [];
+      body.model = typeof fm.model === 'string'
+        ? { provider: '', name: fm.model, embedding: '' }
+        : (fm.model && typeof fm.model === 'object'
+          ? { provider: fm.model.provider ?? 'openai', name: fm.model.name ?? '', embedding: fm.model.embedding ?? '' }
+          : { provider: 'openai', name: '', embedding: '' });
       body.endpoints = this.endpointsMap(forwardedPrefix(headers));
       const base = externalBase(headers);
       if (base != null) body.base_url = base;
@@ -4581,7 +4877,7 @@ class OafServerService extends Service {
     const imageContent = [];
     const destDir = path.join(workspaceDir, 'uploads');
     mkdirSync(destDir, { recursive: true });
-    const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
+    const root = resolveFileStorageDir();
     for (const fileId of fileIds) {
       const [rows] = await this.pool.query('SELECT file_name, mime_type, storage_type, storage_key FROM file_asset WHERE id = ?', [String(fileId)]);
       const row = rows[0];
@@ -5203,7 +5499,18 @@ class OafServerService extends Service {
     const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(ct);
     if (!m) return this.json(res, 400, { error: 'no_file_uploaded' });
     const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
-    const body = await this.readBody(req);
+    const rawReqMaxMb = Number(process.env.FILE_UPLOAD_REQUEST_MAX_MB);
+    const requestMaxMb = Number.isFinite(rawReqMaxMb) && rawReqMaxMb > 0 ? rawReqMaxMb : 420;
+    const requestMaxBytes = Math.trunc(requestMaxMb * 1024 * 1024);
+    let body;
+    try {
+      body = await this.readBody(req, requestMaxBytes);
+    } catch (err) {
+      if (err?.statusCode === 413) {
+        return this.json(res, 413, fileTooLargeError(requestMaxMb, { isRequestLimit: true }));
+      }
+      throw err;
+    }
     // Buffer 级 multipart 解析：文件名字段按 UTF-8 解码（中文 RFC5987 契约）、内容保持原始字节
     let fileName = '';
     let mime = '';
@@ -5238,7 +5545,9 @@ class OafServerService extends Service {
     if (!fileName || !content) return this.json(res, 400, { error: 'no_file_uploaded' });
     try { fileName = decodeURIComponent(fileName); } catch { /* 原样 */ }
     const bad = validateUpload(fileName, mime, content.length);
-    if (bad) return this.json(res, bad.status, { error: bad.error });
+    if (bad) {
+      return this.json(res, bad.status, bad.message ? { error: bad.error, message: bad.message } : { error: bad.error });
+    }
     // 上传侧归属校验（issue #411 / X21b）：他人 session 不可借 upload 挂文件（404 不泄露存在性）
     if (!isJavaBlank(sessionId) && !isJavaBlank(userId)) {
       const owner = await this.ownerStore.findUserIdBySession(sessionId);
@@ -5259,9 +5568,7 @@ class OafServerService extends Service {
       }
     }
     const id = randomUUID();
-    const { mkdirSync, writeFileSync } = await import('node:fs');
-    const path = await import('node:path');
-    const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
+    const root = resolveFileStorageDir();
     mkdirSync(root, { recursive: true });
     const storageKey = `${id}${fileName.replace(/[^\w.-]/g, '_')}`;
     writeFileSync(path.join(root, storageKey), content);
@@ -5298,8 +5605,8 @@ class OafServerService extends Service {
    * inline 预览可执行文档加 `Content-Security-Policy: sandbox`；单段 Range（206 / 416）。
    */
   async downloadImpl(req, res, overrideId, inline = 0) {
-    const path = req.url.split('?')[0].replace(/^\/files/, '');
-    const segments = path === '' || path === '/' ? [] : path.slice(1).split('/').map((seg) => decodeURIComponent(seg));
+    const reqSubPath = req.url.split('?')[0].replace(/^\/files/, '');
+    const segments = reqSubPath === '' || reqSubPath === '/' ? [] : reqSubPath.slice(1).split('/').map((seg) => decodeURIComponent(seg));
     // /{fileId} 只有一段；尾随斜杠 / 多余段（AF 无映射）→ 404
     if (segments.length !== 1 || segments[0] === '') return sendNotFound(res, requestPath(req));
     // 归一大小写（DB collation 不区分，AF 经 MySQL 同样命中大写形式）
@@ -5312,8 +5619,7 @@ class OafServerService extends Service {
     const row = rows[0];
     if (!row) return this.empty(res, 404);
     if (row.storage_type === 'external') return this.proxyExternalDownload(req, res, row, inline);
-    const nodePath = await import('node:path');
-    const file = nodePath.join(process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files', row.storage_key);
+    const file = path.join(resolveFileStorageDir(), row.storage_key);
     const { statSync, createReadStream } = await import('node:fs');
     try {
       statSync(file);
@@ -5456,7 +5762,7 @@ class OafServerService extends Service {
     if (assets.length === 0) return this.empty(res, 404);
     const nodePath = await import('node:path');
     const { statSync } = await import('node:fs');
-    const root = process.env.OAF_FILES_DIR ?? '/tmp/oaf-dsh-files';
+    const root = resolveFileStorageDir();
     const MAX_FILE_BYTES = 50 * 1024 * 1024;
     const MAX_FILES = 50;
     const MAX_TOTAL = 100 * 1024 * 1024;
@@ -5604,7 +5910,7 @@ class OafServerService extends Service {
 
     if (parts.length === 1 && (req.method === 'GET' || req.method === 'HEAD')) {
       const task = await this.protocolTasks.get(taskId);
-      if (!task) return sendJson(res, 200, { error: `task not found: ${taskId}` });
+      if (!task) return sendJson(res, 404, { error: 'not_found', message: `task not found: ${taskId}` });
       return sendJson(res, 200, task);
     }
 
@@ -5632,10 +5938,46 @@ class OafServerService extends Service {
 
     if (parts.length === 2 && parts[1] === 'cancel' && req.method === 'POST') {
       const task = await this.protocolTasks.get(taskId);
-      if (!task) return sendJson(res, 200, { error: `task not found: ${taskId}` });
+      if (!task) return sendJson(res, 404, { error: 'not_found', message: `task not found: ${taskId}` });
       const updated = await this.protocolTasks.update(taskId, { status: 'cancelled' });
       await this.protocolBus.publish(taskId, { type: 'TASK_CANCELLED', status: 'cancelled' });
       await this.protocolBus.complete(taskId);
+      return sendJson(res, 200, updated);
+    }
+
+    if (parts.length === 2 && parts[1] === 'resume' && req.method === 'POST') {
+      const task = await this.protocolTasks.get(taskId);
+      if (!task) return sendJson(res, 404, { error: 'not_found', message: `task not found: ${taskId}` });
+      let body = {};
+      try {
+        const raw = (await readBody(req, 1024 * 1024)).toString('utf8').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+        }
+      } catch {
+        return sendJson(res, 400, { error: 'bad_request', message: 'invalid request body' });
+      }
+      if (['completed', 'failed', 'cancelled'].includes(task.status)) {
+        return sendJson(res, 409, { error: 'conflict', message: `task '${taskId}' is already ${task.status}` });
+      }
+      const rawDecision = body.decision ?? body.action ?? 'approved';
+      const normalizedDecision = ['deny', 'denied', 'reject', 'rejected'].includes(String(rawDecision).trim().toLowerCase())
+        ? 'denied'
+        : 'approved';
+      const nextMetadata = {
+        ...(task.metadata && typeof task.metadata === 'object' ? task.metadata : {}),
+        resume: { ...body, decision: String(rawDecision), resumed_at_ms: Date.now() },
+      };
+      const updated = await this.protocolTasks.update(taskId, { status: 'running', metadata: nextMetadata });
+      if (this.askPending && typeof this.resolveAsk === 'function') {
+        this.resolveAsk(`proto-${taskId}`, normalizedDecision);
+      }
+      await this.protocolBus.publish(taskId, {
+        type: 'TASK_RESUMED',
+        status: 'running',
+        decision: String(rawDecision),
+      });
       return sendJson(res, 200, updated);
     }
 
