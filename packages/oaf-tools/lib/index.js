@@ -73,7 +73,10 @@ export function memoryRoot() {
 }
 
 class OafToolsService extends Service {
-  static inject = ['tools'];
+  static inject = {
+    tools: { required: true },
+    fileReference: { required: false },
+  };
   static Config = z.object({
     jdbcUrl: z.string().default(''),
     username: z.string().default(''),
@@ -126,9 +129,22 @@ class OafToolsService extends Service {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', 'injected')`,
       [id, userId ?? '', sessionId ?? '', fileName, mimeType, size, externalUrl ? 'external' : 'local', storageKey, externalUrl ?? ''],
     );
+    let dshFileRef = null;
+    if (sourcePath && this.ctx?.fileReference && typeof this.ctx.fileReference.create === 'function') {
+      try {
+        dshFileRef = await this.ctx.fileReference.create({ path: sourcePath, mimeType, fileName });
+      } catch { /* fail-soft: file_asset remains authoritative */ }
+    }
     this.ctx.emit('oaf/file-ready', {
       sessionId,
-      asset: { file_id: id, file_name: fileName, mime_type: mimeType, size, download_url: `/files/${id}` },
+      asset: {
+        file_id: id,
+        file_name: fileName,
+        mime_type: mimeType,
+        size,
+        download_url: `/files/${id}`,
+        ...(dshFileRef ? { dsh_file_ref: dshFileRef } : {}),
+      },
     });
     return { file_id: id, file_name: fileName, mime_type: mimeType, size };
   }

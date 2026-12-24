@@ -87,6 +87,32 @@
       config:
         configDir: !!js "process.env.AGENT_CONFIG_DIR ?? '/config'"
 
+# ── P0 原生下沉：dsh-spill-policy 对齐 AGENT_TOOL_EVICTION_* 契约 ──
+- id: spill-policy
+  config:
+    maxInlineTokens: !!js "['false', '0', 'no', 'off'].includes(String(process.env.AGENT_TOOL_EVICTION_ENABLED ?? 'true').trim().toLowerCase()) ? undefined : Math.max(1, Math.ceil(Number(process.env.AGENT_TOOL_EVICTION_MAX_CHARS ?? 80000) / 4))"
+
+# ── P1 下沉：dsh-agent-guard 替代 repeat-tool-reminder（LoopGuard + 硬停 + 工具过滤）──
+- id: repeat-tool-reminder
+  disabled: true
+
+- insert:
+    - id: dsh-agent-guard
+      name: '@oaf/dsh-agent-guard'
+
+# ── P2 下沉：OpenSandbox ExecHost 与动态 MCP Catalog 插件 ──
+- insert:
+    - id: dsh-exec-host-opensandbox
+      name: '@oaf/dsh-exec-host-opensandbox'
+      config:
+        enabled: !!js "Boolean((process.env.OPENSANDBOX_SERVER_URL ?? '').trim())"
+        serverUrl: !!js "process.env.OPENSANDBOX_SERVER_URL ?? ''"
+        apiKey: !!js "process.env.OPENSANDBOX_API_KEY ?? ''"
+
+- insert:
+    - id: dsh-mcp-dynamic
+      name: '@oaf/dsh-mcp-dynamic'
+
 # ── AF 自定义工具对位：echo / get_current_time / present_file / present_url ──
 - insert:
     - id: oaf-tools

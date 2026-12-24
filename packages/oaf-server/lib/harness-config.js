@@ -84,6 +84,9 @@ export function parseHarnessConfig(env = process.env) {
     skillManage: {
       enabled: boolFromEnv(env, 'AGENT_SKILL_MANAGE_ENABLED', true),
     },
+    webSearch: {
+      enabled: boolFromEnv(env, 'AGENT_WEB_SEARCH_ENABLED', false),
+    },
   };
 }
 

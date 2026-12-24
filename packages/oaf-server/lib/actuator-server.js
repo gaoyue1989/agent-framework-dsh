@@ -60,6 +60,7 @@ function formatPromLabels(labelNames, labels) {
 export class MetricsRegistry {
   constructor() {
     this._metrics = new Map();
+    this._otelReporter = null;
     this._defineCounter(
       'oaf_tool_calls_total',
       'Total number of OAF tool calls',
@@ -99,14 +100,51 @@ export class MetricsRegistry {
     });
   }
 
+  /** 绑定 dsh-otel EventLogReporter（P0 下沉：指标事件透传至 OTLP，保持本地 Prometheus 视图不变）。 */
+  attachOtelBridge(otelService, options = {}) {
+    if (!otelService || typeof otelService.createEventReporter !== 'function') {
+      return () => {};
+    }
+    const url = String(options.url ?? process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? '').trim();
+    if (!url && !options.reporter) return () => {};
+    const reporter = options.reporter ?? otelService.createEventReporter({
+      url,
+      scope: { name: options.scopeName ?? 'oaf-server', version: options.scopeVersion ?? '1.0.0' },
+      ...options.reporterOptions,
+    });
+    this._otelReporter = reporter;
+    return () => {
+      if (this._otelReporter === reporter) this._otelReporter = null;
+      try {
+        if (typeof reporter.shutdown === 'function') return reporter.shutdown();
+        if (typeof reporter.close === 'function') return reporter.close();
+      } catch { /* ignore */ }
+    };
+  }
+
+  _emitOtel(eventName, attributes) {
+    const r = this._otelReporter;
+    if (!r) return;
+    try {
+      if (typeof r.emit === 'function') r.emit(eventName, attributes);
+      else if (typeof r.record === 'function') r.record({ name: eventName, attributes });
+    } catch { /* fail-soft */ }
+  }
+
   /** 递增工具调用计数：oaf_tool_calls_total{tool,status} */
   incToolCall(tool, status = 'ok', delta = 1) {
-    return this.incCounter('oaf_tool_calls_total', { tool: String(tool ?? 'unknown'), status: String(status ?? 'ok') }, delta);
+    const t = String(tool ?? 'unknown');
+    const s = String(status ?? 'ok');
+    this._emitOtel('oaf.tool.call', { tool: t, status: s, delta: Number(delta) });
+    return this.incCounter('oaf_tool_calls_total', { tool: t, status: s }, delta);
   }
 
   /** 递增 LLM 调用计数：oaf_llm_calls_total{model,status} */
   incLlmCall(model, status = 'ok', delta = 1) {
-    return this.incCounter('oaf_llm_calls_total', { model: String(model ?? 'unknown'), status: String(status ?? 'ok') }, delta);
+    const m = String(model ?? 'unknown');
+    const s = String(status ?? 'ok');
+    this._emitOtel('oaf.llm.call', { model: m, status: s, delta: Number(delta) });
+    return this.incCounter('oaf_llm_calls_total', { model: m, status: s }, delta);
   }
 
   /** 设置当前活跃 turn 数：oaf_active_turns */

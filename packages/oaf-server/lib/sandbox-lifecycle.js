@@ -446,11 +446,17 @@ export class DbSandboxLifecycleManager {
     if (sbxId) {
       this.registry.acquireRef(sbxId, sid, this.config.ttlMinutes * 60, this.#renewFnFor(sbxId));
     }
+    if (typeof this.bindingStore?.markInUse === 'function') {
+      void this.bindingStore.markInUse(sid).catch(() => {});
+    }
   }
 
   suspendForConfirm(sessionId) {
     if (!this.config.enabled) return false;
     const sid = String(sessionId);
+    if (typeof this.bindingStore?.markInUse === 'function') {
+      void this.bindingStore.markInUse(sid).catch(() => {});
+    }
     const b = this.bindingOf(sid);
     if (!b) return false;
     this.registry.holdForConfirm(b.sandboxId, sid, this.config.ttlMinutes * 60, this.#renewFnFor(b.sandboxId));
@@ -485,10 +491,13 @@ export class DbSandboxLifecycleManager {
     }
   }
 
-  async flushOnTurnEnd(sessionId) {
+  async flushOnTurnEnd(sessionId, { hasPendingConfirm = false } = {}) {
     if (!this.config.enabled) return false;
     const sid = String(sessionId);
     this.registry.unregisterTurn(sid);
+    if (!hasPendingConfirm && typeof this.bindingStore?.markIdle === 'function') {
+      await this.bindingStore.markIdle(sid).catch(() => {});
+    }
     const b = this.bindingOf(sid);
     if (!b) return false;
     // 1. T2 turn_flush（对位 AF TurnFinalizer -> onTurnEnd）：关流后立即终刷

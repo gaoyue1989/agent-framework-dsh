@@ -16,7 +16,7 @@
  *
  * @module @oaf/oaf-server
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Service } from '@deepseek-ai/cordis';
@@ -84,7 +84,13 @@ import {
   skillDownloadContentDisposition,
   validateUserSkillZip,
 } from './skill-bundle.js';
-import { createLoopGuard, parseLoopGuardConfig } from './loop-guard.js';
+import { createLoopGuard, parseLoopGuardConfig, sanitizeDeniedToolsSystemPrompt } from './loop-guard.js';
+import {
+  ConnectorError,
+  DynamicConnectorService,
+  parseDynamicConnectorConfig,
+  validateConnectorSpecs,
+} from './dynamic-connectors.js';
 import { evictToolOutput, parseHarnessConfig } from './harness-config.js';
 import {
   REMOTE_TASK_REGISTRY_DDL,
@@ -502,6 +508,119 @@ export const MIGRATIONS = [
     name: 'oaf-server-remote-task-registry-v21',
     sql: [REMOTE_TASK_REGISTRY_DDL],
   },
+  {
+    version: 22,
+    name: 'oaf-server-session-protocol-v22',
+    sql: [
+      `SET @ddl_su_protocol = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'session_user'
+           AND COLUMN_NAME = 'protocol') = 0,
+        "ALTER TABLE session_user ADD COLUMN protocol VARCHAR(16) NOT NULL DEFAULT 'native' AFTER model",
+        'SELECT 1')`,
+      'PREPARE stmt_su_protocol FROM @ddl_su_protocol',
+      'EXECUTE stmt_su_protocol',
+      'DEALLOCATE PREPARE stmt_su_protocol',
+    ],
+  },
+  {
+    version: 23,
+    name: 'oaf-server-confirm-output-schema-v23',
+    sql: [
+      `SET @ddl_cc_output_schema = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'confirm_context'
+           AND COLUMN_NAME = 'output_schema') = 0,
+        'ALTER TABLE confirm_context ADD COLUMN output_schema MEDIUMTEXT NULL',
+        'SELECT 1')`,
+      'PREPARE stmt_cc_output_schema FROM @ddl_cc_output_schema',
+      'EXECUTE stmt_cc_output_schema',
+      'DEALLOCATE PREPARE stmt_cc_output_schema',
+    ],
+  },
+  {
+    version: 24,
+    name: 'oaf-server-confirm-connectors-v24',
+    sql: [
+      `SET @ddl_cc_connectors = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'confirm_context'
+           AND COLUMN_NAME = 'connectors_json') = 0,
+        'ALTER TABLE confirm_context ADD COLUMN connectors_json MEDIUMTEXT NULL',
+        'SELECT 1')`,
+      'PREPARE stmt_cc_connectors FROM @ddl_cc_connectors',
+      'EXECUTE stmt_cc_connectors',
+      'DEALLOCATE PREPARE stmt_cc_connectors',
+    ],
+  },
+  {
+    version: 25,
+    name: 'oaf-server-session-archive-ack-v25',
+    sql: [
+      `CREATE TABLE IF NOT EXISTS session_archive_ack (
+        session_id VARCHAR(255) NOT NULL PRIMARY KEY,
+        ack_id     BIGINT NOT NULL DEFAULT 0,
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    ],
+  },
+  {
+    version: 26,
+    name: 'oaf-server-sandbox-idle-v26',
+    sql: [
+      `SET @ddl_sb_idle = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sandbox_binding'
+           AND COLUMN_NAME = 'idle_marked_at') = 0,
+        'ALTER TABLE sandbox_binding ADD COLUMN idle_marked_at DATETIME(3) NULL AFTER updated_at',
+        'SELECT 1')`,
+      'PREPARE stmt_sb_idle FROM @ddl_sb_idle',
+      'EXECUTE stmt_sb_idle',
+      'DEALLOCATE PREPARE stmt_sb_idle',
+    ],
+  },
+  {
+    version: 27,
+    name: 'oaf-server-file-asset-versioning-v27',
+    sql: [
+      `SET @ddl_fa_hash = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'file_asset'
+           AND COLUMN_NAME = 'content_hash') = 0,
+        'ALTER TABLE file_asset ADD COLUMN content_hash CHAR(64) NULL',
+        'SELECT 1')`,
+      'PREPARE stmt_fa_hash FROM @ddl_fa_hash',
+      'EXECUTE stmt_fa_hash',
+      'DEALLOCATE PREPARE stmt_fa_hash',
+      `SET @ddl_fa_ver = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'file_asset'
+           AND COLUMN_NAME = 'version') = 0,
+        'ALTER TABLE file_asset ADD COLUMN version INT NOT NULL DEFAULT 1',
+        'SELECT 1')`,
+      'PREPARE stmt_fa_ver FROM @ddl_fa_ver',
+      'EXECUTE stmt_fa_ver',
+      'DEALLOCATE PREPARE stmt_fa_ver',
+      `SET @ddl_fa_sup = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'file_asset'
+           AND COLUMN_NAME = 'superseded_by') = 0,
+        'ALTER TABLE file_asset ADD COLUMN superseded_by VARCHAR(36) NULL',
+        'SELECT 1')`,
+      'PREPARE stmt_fa_sup FROM @ddl_fa_sup',
+      'EXECUTE stmt_fa_sup',
+      'DEALLOCATE PREPARE stmt_fa_sup',
+      `SET @ddl_fa_idx = IF(
+        (SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'file_asset'
+           AND INDEX_NAME = 'idx_session_path') = 0,
+        'CREATE INDEX idx_session_path ON file_asset (session_id, workspace_path)',
+        'SELECT 1')`,
+      'PREPARE stmt_fa_idx FROM @ddl_fa_idx',
+      'EXECUTE stmt_fa_idx',
+      'DEALLOCATE PREPARE stmt_fa_idx',
+    ],
+  },
 ];
 
 /**
@@ -718,18 +837,44 @@ function threadIdOf(sessionId) {
   return idx >= 0 && idx < s.length - 2 ? s.slice(idx + 2) : s;
 }
 
+const PROTOCOL_NATIVE = 'native';
+const PROTOCOL_AGUI = 'agui';
+
+function protocolMismatchPayload(sessionId, sessionProtocol) {
+  return {
+    error: 'protocol_mismatch',
+    message: `protocol_mismatch: session '${sessionId}' is bound to protocol '${sessionProtocol}'`,
+    sessionProtocol,
+  };
+}
+
 /** 会话-用户映射的 MySQL 存储（dsh 自有表结构，接口级兼容）。 */
 class SessionStore {
   constructor(pool) {
     this.pool = pool;
   }
 
-  async upsertSessionUser(sessionId, userId) {
+  async upsertSessionUser(sessionId, userId, protocol = PROTOCOL_NATIVE) {
+    const proto = protocol === PROTOCOL_AGUI ? PROTOCOL_AGUI : PROTOCOL_NATIVE;
     await this.pool.query(
-      `INSERT INTO session_user (session_id, user_id) VALUES (?, ?)
+      `INSERT INTO session_user (session_id, user_id, protocol) VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), updated_at = CURRENT_TIMESTAMP(3)`,
-      [sessionId, userId],
+      [sessionId, userId, proto],
     );
+  }
+
+  async findProtocolBySession(sessionId) {
+    try {
+      const [rows] = await this.pool.query(
+        'SELECT protocol FROM session_user WHERE session_id = ? LIMIT 1',
+        [sessionId],
+      );
+      if (!rows || rows.length === 0) return null;
+      const p = String(rows[0]?.protocol ?? '').trim().toLowerCase();
+      return p === PROTOCOL_AGUI ? PROTOCOL_AGUI : PROTOCOL_NATIVE;
+    } catch {
+      return null;
+    }
   }
 
   async renameSession(sessionId, title, source) {
@@ -913,21 +1058,22 @@ class SessionContextStore {
     return rows.length > 0;
   }
 
-  async upsert(sessionId, requester, key, title, content) {
+  async upsert(sessionId, requester, key, title, content, protocol = PROTOCOL_NATIVE) {
     if (key == null || !CONTEXT_KEY_PATTERN.test(String(key))) throw badRequest('key must match [A-Za-z0-9._-]{1,64}');
     if (title != null && String(title).length > CONTEXT_MAX_TITLE_CHARS) throw badRequest(`title must not exceed ${CONTEXT_MAX_TITLE_CHARS} characters`);
     if (title != null && /[\n\r]/.test(String(title))) throw badRequest('title must be a single line');
     if (content == null || isJavaBlank(content)) throw badRequest('content is required');
     if (isReservedSessionId(sessionId)) return { kind: 'not_owned' };
+    const proto = protocol === PROTOCOL_AGUI ? PROTOCOL_AGUI : PROTOCOL_NATIVE;
     const body = String(content);
     const effectiveTitle = isJavaBlank(title) ? String(key) : String(title);
     try {
       return await withTxn(this.pool, async (conn) => {
         if (sessionId !== requester && (await this.existsAsUserId(conn, sessionId))) throw new Rollback({ kind: 'not_owned' });
-        // 认领：只触碰 updated_at，不改写既有归属
+        // 认领：只触碰 updated_at，不改写既有归属与既有协议
         await conn.query(
-          'INSERT INTO session_user (session_id, user_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP(3)',
-          [sessionId, requester],
+          'INSERT INTO session_user (session_id, user_id, protocol) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP(3)',
+          [sessionId, requester, proto],
         );
         const [ownerRows] = await conn.query('SELECT user_id FROM session_user WHERE session_id = ? FOR UPDATE', [sessionId]);
         const owner = ownerRows[0]?.user_id ?? null;
@@ -1269,6 +1415,8 @@ class OafServerService extends Service {
     this.intent = undefined;
     /** 会话消息轨（session_message 归档：history 合并视图 / 运营监控的数据源） */
     this.archive = undefined;
+    /** Buddy 动态连接器服务（AF 45c94697；受 BUDDY_CONNECTOR_REGISTRY_ENABLED 门控，默认关闭） */
+    this.dynamicConnectors = new DynamicConnectorService(parseDynamicConnectorConfig());
     /** 工具调用轻量审计（tool_audit_log：运营监控的数据源） */
     this.audit = undefined;
     /** 会话保留期清理（每天 03:00） */
@@ -1827,6 +1975,14 @@ class OafServerService extends Service {
       }),
     ];
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
+    // P0 下沉：存在 dsh-otel 且配置了 OTLP 端点时，把 MetricsRegistry 指标事件透传到 dsh-otel
+    if (this.metricsRegistry && this.ctx?.otel) {
+      const disposeOtel = this.metricsRegistry.attachOtelBridge(this.ctx.otel, {
+        scopeName: this.config?.slug || 'oaf-server',
+        scopeVersion: this.config?.version || '1.0.0',
+      });
+      this.ctx.effect(() => () => disposeOtel?.());
+    }
     // 工具执行防线（AF ToolFilterMiddleware.onActing）：白名单外的业务工具不执行，合成 DENIED 结果回模型；
     // dsh 原生工具 / 裸名别名不在 AF 的模型可见集里，被模型点到时按 AF 的未知工具口径回错
     const liftGuard = this.ctx.tools.guard((exec) => this.toolGuard(exec));
@@ -1849,7 +2005,9 @@ class OafServerService extends Service {
       }
     }
     const evictionCfg = this.harnessConfig?.toolEviction;
-    if (!evictionCfg?.enabled || !decision || decision.kind !== 'accept') {
+    const dshSpillActive = Boolean(this.ctx?.get?.('spill'))
+      && !['false', '0', 'no', 'off'].includes(String(process.env.AGENT_TOOL_EVICTION_USE_DSH_SPILL ?? 'true').trim().toLowerCase());
+    if (dshSpillActive || !evictionCfg?.enabled || !decision || decision.kind !== 'accept') {
       return decision;
     }
     const blocks = Array.isArray(decision.content)
@@ -2382,6 +2540,9 @@ class OafServerService extends Service {
       if (verdict.action === 'warn' && verdict.message) {
         console.warn(`[loop-guard] warn sid=${rt.sessionId} tool=${name} reason=${verdict.reason}`);
       } else if (verdict.action === 'intervene' || verdict.action === 'block') {
+        if (verdict.action === 'block' || verdict.stripTools) {
+          rt.loopGuardHardStopped = true;
+        }
         console.warn(`[loop-guard] ${verdict.action} sid=${rt.sessionId} tool=${name} reason=${verdict.reason}`);
         return verdict.message;
       }
@@ -2396,14 +2557,22 @@ class OafServerService extends Service {
   onLlmStream(options, next) {
     const rt = options?.sessionId ? this.runtimes.get(String(options.sessionId)) : undefined;
     if (!rt || !rt.turnOpen || this.projectedRequests.has(options)) return next(options);
-    const tools = visibleToolSchemas(options.tools ?? [], {
-      whitelist: rt.turnWhitelist,
-      hidden: this.hiddenToolNames(),
-      builtInVisible: (name) => this.memoryEnabled() || !name.startsWith('memory_'),
-    });
+    const hardStopped = Boolean(rt.loopGuardHardStopped || this.ctx?.agentGuard?.isHardStopped?.(rt.sessionId));
+    const tools = hardStopped
+      ? []
+      : visibleToolSchemas(options.tools ?? [], {
+          whitelist: rt.turnWhitelist,
+          hidden: this.hiddenToolNames(),
+          builtInVisible: (name) => this.memoryEnabled() || !name.startsWith('memory_'),
+        });
     rt.lastAvailableTools = tools.map((t) => (t.description ? `${t.name}: ${t.description}` : t.name));
+    let systemText = this.systemPromptFor(rt, tools);
+    if (this.ctx?.agentGuard?.applyToLlmRequest) {
+      const guarded = this.ctx.agentGuard.applyToLlmRequest(rt.sessionId, { systemText, tools });
+      systemText = guarded.systemText;
+    }
     const projected = projectRequest(options, {
-      systemText: this.systemPromptFor(rt, tools),
+      systemText,
       tools,
       // 历史助手文本里的 <stage>/<summary> 不回喂模型（AF StageProgressMiddleware）
       cleanAssistantText: this.stageProgressEnabled() ? (text) => parseStageContent(text).cleanText : null,
@@ -2412,6 +2581,9 @@ class OafServerService extends Service {
       directReturns: rt.directReturns,
       outputSchema: rt.outputSchema ?? null,
     });
+    if (hardStopped) {
+      projected.toolChoice = 'none';
+    }
     if (rt.presetAnswer != null) {
       // 预置轮：不触达模型，直接以给定答案合成一次模型输出（服务端调用记录标注为预置模型）
       const answer = rt.presetAnswer;
@@ -3773,7 +3945,7 @@ class OafServerService extends Service {
   async filesOf(sessionId, { prefix = '' } = {}) {
     try {
       const [rows] = await this.pool.query(
-        "SELECT id, file_name, mime_type, size, reply_id FROM file_asset WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC",
+        "SELECT id, file_name, mime_type, size, reply_id FROM file_asset WHERE session_id = ? AND origin = 'generated' AND superseded_by IS NULL ORDER BY created_at ASC",
         [sessionId],
       );
       return rows.map((r) => {
@@ -3820,6 +3992,7 @@ class OafServerService extends Service {
     register({ kind: 'prefix', path: '/skills', methods: ['GET', 'POST', 'PUT', 'DELETE'], handler: (req, res) => this.handleSkills(req, res) });
     register({ kind: 'exact', path: '/internal/skills/version', methods: ['GET'], handler: (req, res) => this.handleInternalSkillsVersion(req, res) });
     register({ kind: 'exact', path: '/internal/skills/bundle', methods: ['GET'], handler: (req, res) => this.handleInternalSkillsBundle(req, res) });
+    register({ kind: 'prefix', path: '/internal/sessions', methods: ['GET', 'POST'], handler: (req, res) => this.handleInternalSessions(req, res) });
 
     // 唯一对话入口；非 POST 落到 /threads/{sessionId}（sessionId = "chat"），与 Spring 的映射选择一致
     register({ kind: 'exact', path: '/threads/chat', handler: (req, res) => (req.method === 'POST' ? this.handleChat(req, res) : this.handleThreads(req, res)) });
@@ -5402,6 +5575,24 @@ class OafServerService extends Service {
       includeInternal,
       whitelist,
     });
+    if (this.dynamicConnectors) {
+      const dynTools = this.dynamicConnectors.getDynamicTools();
+      if (dynTools.length > 0 && Array.isArray(body?.tools)) {
+        for (const t of dynTools) {
+          body.tools.push({
+            name: t.name,
+            fullName: t.fullName,
+            server: t.server,
+            category: 'mcp',
+            sessionControllable: !t.appOnly,
+            description: t.description ?? '',
+            ...(t.uiResourceUri ? { uiResourceUri: t.uiResourceUri } : {}),
+            ...(t.appOnly ? { appOnly: true } : {}),
+            ...(t.directReturn ? { directReturn: true } : {}),
+          });
+        }
+      }
+    }
     sendJson(res, 200, body);
   }
 
@@ -5512,8 +5703,31 @@ class OafServerService extends Service {
       return this.chatError(res, sessionId, `thread_not_found: session '${sessionId}' not found`);
     }
 
+    // 跨协议隔离（AF V29 ProtocolMismatchException → HTTP 409）
+    if (!isNewSession && this.store?.findProtocolBySession) {
+      const existingProto = await this.store.findProtocolBySession(sessionId);
+      if (existingProto === PROTOCOL_AGUI) {
+        return sendJson(res, 409, protocolMismatchPayload(sessionId, PROTOCOL_AGUI));
+      }
+    }
+
+    // 动态连接器校验与解析（AF 45c94697）
+    let activeConnectorMaterials = [];
+    if (body.connectors != null) {
+      try {
+        const specs = validateConnectorSpecs(body.connectors);
+        if (specs && specs.length > 0) {
+          const svc = this.dynamicConnectors ?? new DynamicConnectorService(parseDynamicConnectorConfig());
+          activeConnectorMaterials = await svc.resolve(specs);
+        }
+      } catch (err) {
+        const msg = err instanceof ConnectorError ? err.errorMessage : (err?.message ?? String(err));
+        return this.chatError(res, sessionId, msg);
+      }
+    }
+
     // 记录会话-用户映射
-    await this.store.upsertSessionUser(sessionId, userId);
+    await this.store.upsertSessionUser(sessionId, userId, PROTOCOL_NATIVE);
     // 会话模型切换：首条消息或后续消息携带 model 时同步落库（'' / 'system' 清空绑定回落系统模型）
     if (body.model != null) {
       const modelId = String(body.model).trim();
@@ -5666,6 +5880,14 @@ class OafServerService extends Service {
       return sendAguiError(`thread_not_found: session '${threadId}' not found`);
     }
 
+    // 跨协议隔离（AF V29 ProtocolMismatchException → HTTP 409）
+    if (!isNewSession && this.store?.findProtocolBySession) {
+      const existingProto = await this.store.findProtocolBySession(threadId);
+      if (existingProto === PROTOCOL_NATIVE) {
+        return sendJson(res, 409, protocolMismatchPayload(threadId, PROTOCOL_NATIVE));
+      }
+    }
+
     const forwardHeaders = captureChatHeaders(req.headers, this.ctx.oafLoader?.forwardHeaderNames?.() ?? new Set());
 
     if (Array.isArray(body.resume) && body.resume.length > 0) {
@@ -5701,11 +5923,30 @@ class OafServerService extends Service {
     const fileIds = resolveForwardedList(body.forwardedProps, 'fileIds', body.fileIds) ?? [];
     const model = resolveForwardedString(body.forwardedProps, 'model', body.model);
     const skills = resolveForwardedList(body.forwardedProps, 'skills', body.skills);
-    const tools = resolveForwardedList(body.forwardedProps, 'tools', body.tools);
+    const rawTools = body.forwardedProps?.tools ?? body.tools ?? null;
+    const tools = Array.isArray(rawTools)
+      ? rawTools.map((t) => (typeof t === 'string' ? t : (t && typeof t === 'object' ? String(t.name ?? '') : ''))).filter(Boolean)
+      : null;
+    const rawConnectors = body.forwardedProps?.connectors ?? body.connectors ?? null;
+    if (rawConnectors != null) {
+      try {
+        const specs = validateConnectorSpecs(rawConnectors);
+        if (specs && specs.length > 0) {
+          const svc = this.dynamicConnectors ?? new DynamicConnectorService(parseDynamicConnectorConfig());
+          await svc.resolve(specs);
+        }
+      } catch (err) {
+        const msg = err instanceof ConnectorError ? err.errorMessage : (err?.message ?? String(err));
+        return sendAguiError(msg);
+      }
+    }
 
     let text = extractLatestUserText(body.messages) ?? '';
     if (isJavaBlank(text) && fileIds.length === 0) {
       return sendAguiError('invalid_input_error: no user message');
+    }
+    if (this.store?.upsertSessionUser) {
+      await this.store.upsertSessionUser(threadId, userId, PROTOCOL_AGUI);
     }
 
     if (model != null) {
@@ -5906,10 +6147,16 @@ class OafServerService extends Service {
     } catch (err) {
       return sendHttpError(res, err);
     }
+    const rawProtocol = body?.protocol == null || String(body.protocol).trim() === ''
+      ? PROTOCOL_NATIVE
+      : String(body.protocol).trim();
+    if (rawProtocol !== PROTOCOL_NATIVE && rawProtocol !== PROTOCOL_AGUI) {
+      return sendHttpError(res, badRequest('protocol 必须是 native 或 agui'));
+    }
     const requester = normalizeRequester(headerUserId(req));
     // Jackson 的 record 反序列化：标量一律落成字符串（数字 key / content 也按字符串处理）
     const asText = (v) => (v == null || typeof v === 'object' ? v : String(v));
-    const outcome = await this.contextStore.upsert(sessionId, requester, asText(body.key), asText(body.title), asText(body.content));
+    const outcome = await this.contextStore.upsert(sessionId, requester, asText(body.key), asText(body.title), asText(body.content), rawProtocol);
     if (outcome.kind === 'entry_limit') {
       return sendJson(res, 413, {
         error: 'context_entry_limit_exceeded',
@@ -5930,6 +6177,7 @@ class OafServerService extends Service {
     if (outcome.kind !== 'accepted') return sendHttpError(res, threadNotFound(sessionId));
     sendJson(res, outcome.created ? 201 : 200, {
       sessionId,
+      protocol: rawProtocol,
       key: outcome.key,
       title: outcome.title,
       contentChars: outcome.contentChars,
@@ -5982,6 +6230,182 @@ class OafServerService extends Service {
       key: e.key, title: e.title, content: e.content, content_chars: e.contentChars,
       created_at: formatUtcDateTime(e.createdAt), updated_at: formatUtcDateTime(e.updatedAt),
     }));
+  }
+
+  /**
+   * 内部会话归档接口（AF SessionArchiveInternalController parity, commit efef00cf）：
+   * - GET  /internal/sessions/{sessionKey}/messages?afterId=0&limit=200
+   * - POST /internal/sessions/{sessionKey}/archive-ack  ({ ackedId })
+   * - GET  /internal/sessions/{sessionKey}/exists
+   * 均受 X-Buddy-Internal-Token（常时间比对 BUDDY_INTERNAL_TOKEN）保护。
+   */
+  verifyBuddyInternalToken(req) {
+    const expected = String(process.env.BUDDY_INTERNAL_TOKEN ?? '').trim();
+    const provided = String(req?.headers?.['x-buddy-internal-token'] ?? '').trim();
+    if (!expected || !provided) return false;
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(provided, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  }
+
+  async handleInternalSessions(req, res) {
+    if (!this.verifyBuddyInternalToken(req)) {
+      return sendJson(res, 401, { error: 'unauthorized', message: 'unauthorized' });
+    }
+    const sub = requestPath(req).replace(/^\/internal\/sessions\/?/, '');
+    const parts = sub.split('/').filter(Boolean);
+    if (parts.length !== 2) return sendNotFound(res, requestPath(req));
+    const sessionKey = decodeURIComponent(parts[0]);
+    const action = parts[1];
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+
+    if (action === 'messages' && method === 'GET') {
+      const url = new URL(req.url, 'http://x');
+      const afterId = Math.max(0, Number(url.searchParams.get('afterId') ?? 0) || 0);
+      const rawLimit = Number(url.searchParams.get('limit') ?? 200) || 200;
+      const limit = Math.max(1, Math.min(rawLimit, 500));
+      const [rows] = await this.pool.query(
+        `SELECT id, msg_id, kind, role, reply_id, trace_id, msg_json, created_at
+         FROM session_message
+         WHERE session_id = ? AND id > ?
+         ORDER BY id ASC
+         LIMIT ?`,
+        [sessionKey, afterId, limit],
+      );
+      const items = [];
+      for (const r of rows) {
+        let parsed = null;
+        if (r.msg_json != null && String(r.msg_json).trim() !== '') {
+          try { parsed = JSON.parse(r.msg_json); } catch { parsed = r.msg_json; }
+        }
+        // 过滤合成续跑提示（AF a163ed65 synthetic continuation prompt filtering）
+        if (parsed && typeof parsed === 'object' && parsed.metadata?._synthetic === true) continue;
+        items.push({
+          id: Number(r.id),
+          msg_id: r.msg_id ?? null,
+          kind: r.kind ?? null,
+          role: r.role ?? null,
+          reply_id: r.reply_id ?? null,
+          trace_id: r.trace_id ?? null,
+          msg_data: parsed,
+          created_at: r.created_at ? (r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at)) : null,
+        });
+      }
+      return sendJson(res, 200, items);
+    }
+
+    if (action === 'archive-ack' && method === 'POST') {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (err) {
+        return sendHttpError(res, err);
+      }
+      const rawAck = body?.ackedId;
+      if (rawAck == null || typeof rawAck !== 'number' || !Number.isFinite(rawAck) || rawAck < 0) {
+        return sendHttpError(res, badRequest('ackedId is required'));
+      }
+      const safeAck = Math.floor(rawAck);
+      await this.pool.query(
+        `INSERT INTO session_archive_ack (session_id, ack_id, updated_at) VALUES (?, ?, NOW(3))
+         ON DUPLICATE KEY UPDATE ack_id = GREATEST(ack_id, VALUES(ack_id)), updated_at = NOW(3)`,
+        [sessionKey, safeAck],
+      );
+      const [rows] = await this.pool.query(
+        'SELECT ack_id FROM session_archive_ack WHERE session_id = ? LIMIT 1',
+        [sessionKey],
+      );
+      const ackedId = Number(rows?.[0]?.ack_id ?? safeAck);
+      return sendJson(res, 200, { sessionId: sessionKey, ackedId });
+    }
+
+    if (action === 'exists' && method === 'GET') {
+      const [uRows] = await this.pool.query(
+        'SELECT user_id FROM session_user WHERE session_id = ? LIMIT 1',
+        [sessionKey],
+      );
+      const userId = uRows?.[0]?.user_id ?? null;
+      const sessionUserExists = userId != null && userId !== PLACEHOLDER_USER;
+      let msgExists = false;
+      if (!sessionUserExists) {
+        const [mRows] = await this.pool.query(
+          'SELECT 1 FROM session_message WHERE session_id = ? LIMIT 1',
+          [sessionKey],
+        );
+        msgExists = mRows.length > 0;
+      }
+      return sendJson(res, 200, { sessionId: sessionKey, exists: sessionUserExists || msgExists });
+    }
+
+    return sendNotFound(res, requestPath(req));
+  }
+
+  /**
+   * 交付文件版本化与去重（AF FileDeliveryService.resolveDelivery parity, commits ae745f06 / 0501e0d4）：
+   * - external 资产重绑到最新 sessionId / replyId；
+   * - 同 sessionId + workspacePath 生成资产：内容哈希一致则去重复用旧资产，否则 version+1 并标记旧资产 superseded_by。
+   */
+  async resolveFileDelivery(candidate, sessionId, replyId, { deleteDuplicateStorage = false } = {}) {
+    if (!this.pool || !candidate) return candidate;
+    if (candidate.storage_type === 'external' || candidate.storageType === 'external') {
+      if (sessionId && String(sessionId).trim() !== '') {
+        await this.pool.query(
+          'UPDATE file_asset SET session_id = ?, reply_id = COALESCE(?, reply_id) WHERE id = ?',
+          [sessionId, replyId ?? null, candidate.id],
+        ).catch(() => {});
+      }
+      return candidate;
+    }
+    if (!sessionId || String(sessionId).trim() === '') return candidate;
+    if (candidate.session_id === sessionId || candidate.sessionId === sessionId) {
+      if (replyId) {
+        await this.pool.query('UPDATE file_asset SET reply_id = ? WHERE id = ?', [replyId, candidate.id]).catch(() => {});
+      }
+      return candidate;
+    }
+    const wsPath = candidate.workspace_path ?? candidate.workspacePath ?? null;
+    if (!wsPath) return candidate;
+    const [prevRows] = await this.pool.query(
+      `SELECT id, file_name, workspace_path, content_hash, version, mime_type, size, storage_type, storage_key
+       FROM file_asset
+       WHERE session_id = ? AND workspace_path = ? AND origin = 'generated' AND superseded_by IS NULL
+       ORDER BY created_at DESC, version DESC LIMIT 1`,
+      [sessionId, wsPath],
+    );
+    const prev = prevRows?.[0] ?? null;
+    if (!prev || prev.id === candidate.id) {
+      await this.pool.query(
+        'UPDATE file_asset SET session_id = ?, reply_id = COALESCE(?, reply_id) WHERE id = ?',
+        [sessionId, replyId ?? null, candidate.id],
+      ).catch(() => {});
+      return candidate;
+    }
+    const candHash = candidate.content_hash ?? candidate.contentHash ?? null;
+    const prevHash = prev.content_hash ?? null;
+    const sameContent = (candHash && prevHash && candHash === prevHash)
+      || ((!candHash || !prevHash) && Number(prev.size) === Number(candidate.size));
+    if (sameContent) {
+      if (deleteDuplicateStorage) {
+        await this.pool.query('DELETE FROM file_asset WHERE id = ?', [candidate.id]).catch(() => {});
+      } else {
+        await this.pool.query(
+          'UPDATE file_asset SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL',
+          [prev.id, candidate.id],
+        ).catch(() => {});
+      }
+      return prev;
+    }
+    const nextVersion = Math.max(1, Number(prev.version ?? 1)) + 1;
+    await this.pool.query(
+      'UPDATE file_asset SET session_id = ?, reply_id = COALESCE(?, reply_id), version = ? WHERE id = ?',
+      [sessionId, replyId ?? null, nextVersion, candidate.id],
+    ).catch(() => {});
+    await this.pool.query(
+      'UPDATE file_asset SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL',
+      [candidate.id, prev.id],
+    ).catch(() => {});
+    return { ...candidate, version: nextVersion };
   }
 
   /** GET /threads/{sid}/history —— 归档合并视图（默认）或仅当前节点 + 待确认卡片 + 产出文件。 */
@@ -6163,6 +6587,9 @@ class OafServerService extends Service {
   /** POST /threads/{sid}/confirm —— 同步确认：等 turn 收敛，返回最终回复。 */
   async handleConfirmSync(req, res, sessionId) {
     if (this.pool && !(await this.ownedBy(sessionId, req))) throw threadNotFound(sessionId);
+    if (this.store?.findProtocolBySession && (await this.store.findProtocolBySession(sessionId)) === PROTOCOL_AGUI) {
+      return sendJson(res, 409, protocolMismatchPayload(sessionId, PROTOCOL_AGUI));
+    }
     let body;
     try {
       body = await readJson(req);
@@ -6222,6 +6649,9 @@ class OafServerService extends Service {
     if (this.pool && !(await this.ownedBy(sessionId, req))) {
       // 错误先于任何 SSE 帧写出（AF 走 ResponseStatusException → request_rejected）
       throw requestRejected(404, `Session '${sessionId}' not found`);
+    }
+    if (this.store?.findProtocolBySession && (await this.store.findProtocolBySession(sessionId)) === PROTOCOL_AGUI) {
+      return sendJson(res, 409, protocolMismatchPayload(sessionId, PROTOCOL_AGUI));
     }
     let body;
     try {

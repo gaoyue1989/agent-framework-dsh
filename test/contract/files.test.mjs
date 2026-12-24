@@ -47,7 +47,7 @@ test('filesOf：历史卡片 = type/file_id/file_name/mime_type/size/download_ur
     { type: 'file_ready', file_id: 'f-2', file_name: '报告.pdf', mime_type: 'application/pdf', size: 5, download_url: '/files/f-2' },
   ]);
   assert.deepEqual(Object.keys(direct[0]), ['type', 'file_id', 'file_name', 'mime_type', 'size', 'download_url', 'reply_id']);
-  assert.equal(svc.pool.calls[0].sql, "SELECT id, file_name, mime_type, size, reply_id FROM file_asset WHERE session_id = ? AND origin = 'generated' ORDER BY created_at ASC");
+  assert.equal(svc.pool.calls[0].sql, "SELECT id, file_name, mime_type, size, reply_id FROM file_asset WHERE session_id = ? AND origin = 'generated' AND superseded_by IS NULL ORDER BY created_at ASC");
   // 经代理：download_url 带对外前缀（与实时 file_ready 帧同构，F12 门禁）
   const proxied = await svc.filesOf('s1', { prefix: '/agentmanager/agent1' });
   assert.equal(proxied[0].download_url, '/agentmanager/agent1/files/f-1');

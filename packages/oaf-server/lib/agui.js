@@ -15,11 +15,25 @@ import { randomUUID } from 'node:crypto';
 const newMessageId = () => randomUUID().replaceAll('-', '');
 
 const TRUTHY = new Set(['true', '1', 'yes', 'on']);
+const FALSY = new Set(['false', '0', 'no', 'off']);
 
-/** AGENT_AGUI_ENABLED 开关（缺省关闭：关闭时 /agui/* 返回 404，不影响存量组）。 */
+/**
+ * AGENT_AGUI_ENABLED 开关（AF 7737a6b7 起缺省开启；显式 false/0/no/off 关闭并返回 404）。
+ */
 export function isAguiEnabled(env = process.env) {
   const raw = env?.AGENT_AGUI_ENABLED;
-  if (raw == null) return false;
+  if (raw == null || String(raw).trim() === '') return true;
+  const s = String(raw).trim().toLowerCase();
+  if (FALSY.has(s)) return false;
+  return TRUTHY.has(s);
+}
+
+/**
+ * AGENT_DEBUG_AGUI_ENABLED 开关（AF 92d9052a / application.yml 缺省关闭）。
+ */
+export function isDebugAguiEnabled(env = process.env) {
+  const raw = env?.AGENT_DEBUG_AGUI_ENABLED;
+  if (raw == null || String(raw).trim() === '') return false;
   return TRUTHY.has(String(raw).trim().toLowerCase());
 }
 

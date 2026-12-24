@@ -17,11 +17,12 @@ import {
 import { tailStream } from '@oaf/oaf-server/tailer';
 import { SseWriter } from '@oaf/oaf-server/sse';
 
-test('isAguiEnabled：缺省关闭，仅显式 truthy 开启（SKL-L2）', () => {
-  assert.equal(isAguiEnabled({}), false);
-  assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: '' }), false);
+test('isAguiEnabled：AF 7737a6b7 起缺省开启，显式 false/0/no/off 关闭', () => {
+  assert.equal(isAguiEnabled({}), true);
+  assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: '' }), true);
   assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: 'false' }), false);
   assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: '0' }), false);
+  assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: 'off' }), false);
   assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: 'true' }), true);
   assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: 'TRUE' }), true);
   assert.equal(isAguiEnabled({ AGENT_AGUI_ENABLED: '1' }), true);

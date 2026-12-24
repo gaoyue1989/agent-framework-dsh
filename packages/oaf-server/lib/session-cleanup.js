@@ -214,6 +214,33 @@ export class SessionCleanupService {
     return removed;
   }
 
+  /**
+   * Archive-ack protected session_message cleanup (AF SessionCleanupService.cleanupAckedMessages parity):
+   * only deletes expired rows with id <= session_archive_ack.ack_id.
+   */
+  async cleanupAckedMessages(cutoff) {
+    const join = `(sm.session_id = a.session_id
+      OR sm.session_id LIKE CONCAT(a.session_id, ':%')
+      OR sm.session_id LIKE CONCAT('%:', a.session_id)
+      OR sm.session_id LIKE CONCAT('%:', a.session_id, ':%'))`;
+    const sql = `DELETE FROM session_message WHERE id IN (
+      SELECT id FROM (
+        SELECT sm.id FROM session_message sm
+        JOIN session_archive_ack a ON ${join}
+        WHERE sm.id <= a.ack_id AND sm.created_at < ?
+        LIMIT ${DELETE_BATCH_SIZE}
+      ) t
+    )`;
+    let total = 0;
+    for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch += 1) {
+      const [r] = await this.pool.query(sql, [cutoff]);
+      const deleted = Number(r?.affectedRows ?? 0);
+      total += deleted;
+      if (deleted < DELETE_BATCH_SIZE) break;
+    }
+    return total;
+  }
+
   /** 跑一遍清理；返回各步计数（日志行与 AF 同词）。 */
   async cleanup() {
     const c = this.config;
@@ -234,10 +261,18 @@ export class SessionCleanupService {
     const counts = { state: 0, fs: 0, message: 0, uiContext: 0, sessionFiles: 0, userMapping: 0 };
     if (this.sessionRetentionDays() > 0) {
       const cutoff = new Date(now - this.sessionRetentionDays() * DAY_MS);
+      const archiveEnabled = Boolean(
+        c.archiveEnabled
+        ?? ['true', '1', 'yes'].includes(String(process.env.BUDDY_ARCHIVE_ENABLED ?? 'false').trim().toLowerCase()),
+      );
       await this.step('remote task registry', () => this.hooks.deleteTerminalRemoteTasks?.(cutoff));
       await this.step('session state', async () => { counts.state = await this.deleteExpiredSessionState(cutoff); });
-      // 归档行按自身的创建时间清理（活跃会话里早于截止线的历史同样回收）
-      await this.step('session message', async () => { counts.message = await this.deleteBefore('session_message', cutoff); });
+      // 归档行按自身的创建时间清理（开启 BUDDY_ARCHIVE_ENABLED 时受 session_archive_ack 保护）
+      await this.step('session message', async () => {
+        counts.message = archiveEnabled
+          ? await this.cleanupAckedMessages(cutoff)
+          : await this.deleteBefore('session_message', cutoff);
+      });
       await this.step('ui context', async () => { counts.uiContext = Number(await this.hooks.deleteUiContexts?.(cutoff) ?? 0); });
       await this.step('session files', async () => { counts.sessionFiles = Number(await this.hooks.deleteExpiredSessionFiles?.(cutoff) ?? 0); });
       await this.step('session user', async () => { counts.userMapping = await this.deleteSessionUsers(cutoff); });

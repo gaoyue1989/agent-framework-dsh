@@ -20,6 +20,7 @@ test('KNOWN_TABLES contains all 23 OAF tables and is frozen', () => {
   const expected = [
     'session_user',
     'session_message',
+    'session_archive_ack',
     'session_context',
     'session_event',
     'confirm_context',

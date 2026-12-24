@@ -15,6 +15,7 @@ const VALID_PREFIX_RE = /^[A-Za-z0-9_]*$/;
 export const KNOWN_TABLES = Object.freeze([
   'session_user',
   'session_message',
+  'session_archive_ack',
   'session_context',
   'session_event',
   'confirm_context',

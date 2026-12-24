@@ -60,8 +60,8 @@ export class SandboxBindingStore {
   async findLiveByUser(userKey, graceSeconds) {
     const grace = Math.max(0, Number(graceSeconds) || 0);
     const [rows] = await this.pool.query(
-      `SELECT sb.id, sb.user_key, sb.session_id, sb.sandbox_id, sb.expires_at, sb.created_at, sb.updated_at,
-              (tl.session_id IS NOT NULL OR sb.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND)) AS is_fresh
+      `SELECT sb.id, sb.user_key, sb.session_id, sb.sandbox_id, sb.expires_at, sb.created_at, sb.updated_at, sb.idle_marked_at,
+              (tl.session_id IS NOT NULL OR (sb.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) AND sb.idle_marked_at IS NULL)) AS is_fresh
        FROM sandbox_binding sb
        LEFT JOIN turn_lease tl ON tl.session_id = sb.session_id AND tl.expires_at > NOW(3)
        WHERE sb.user_key = ? AND sb.sandbox_id NOT LIKE 'pending:%' AND sb.expires_at > NOW(3)
@@ -75,8 +75,8 @@ export class SandboxBindingStore {
     const grace = Math.max(0, Number(graceSeconds) || 0);
     const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
     const [rows] = await this.pool.query(
-      `SELECT sb.id, sb.user_key, sb.session_id, sb.sandbox_id, sb.expires_at, sb.created_at, sb.updated_at,
-              (tl.session_id IS NOT NULL OR sb.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND)) AS is_fresh
+      `SELECT sb.id, sb.user_key, sb.session_id, sb.sandbox_id, sb.expires_at, sb.created_at, sb.updated_at, sb.idle_marked_at,
+              (tl.session_id IS NOT NULL OR (sb.updated_at >= DATE_SUB(NOW(3), INTERVAL ? SECOND) AND sb.idle_marked_at IS NULL)) AS is_fresh
        FROM sandbox_binding sb
        LEFT JOIN turn_lease tl ON tl.session_id = sb.session_id AND tl.expires_at > NOW(3)
        ORDER BY sb.updated_at DESC, sb.id DESC
@@ -88,8 +88,26 @@ export class SandboxBindingStore {
 
   async touchOnReuse(sessionId, sandboxId) {
     const [res] = await this.pool.query(
-      'UPDATE sandbox_binding SET updated_at = NOW(3) WHERE session_id = ? AND sandbox_id = ?',
+      "UPDATE sandbox_binding SET idle_marked_at = NULL, updated_at = NOW(3) WHERE session_id = ? AND sandbox_id = ? AND sandbox_id NOT LIKE 'pending:%'",
       [String(sessionId), String(sandboxId)],
+    );
+    return Number(res?.affectedRows ?? 0) > 0;
+  }
+
+  async markIdle(sessionId) {
+    if (!sessionId) return false;
+    const [res] = await this.pool.query(
+      "UPDATE sandbox_binding SET idle_marked_at = NOW(3) WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'",
+      [String(sessionId)],
+    );
+    return Number(res?.affectedRows ?? 0) > 0;
+  }
+
+  async markInUse(sessionId) {
+    if (!sessionId) return false;
+    const [res] = await this.pool.query(
+      "UPDATE sandbox_binding SET idle_marked_at = NULL, updated_at = NOW(3) WHERE session_id = ? AND sandbox_id NOT LIKE 'pending:%'",
+      [String(sessionId)],
     );
     return Number(res?.affectedRows ?? 0) > 0;
   }
@@ -257,7 +275,7 @@ export class SandboxBindingStore {
            AND sb.sandbox_id NOT LIKE 'pending:%'
            AND sb.expires_at > NOW(3)
            AND tl.session_id IS NULL
-           AND sb.updated_at <= DATE_SUB(NOW(3), INTERVAL ? SECOND)
+           AND (sb.idle_marked_at IS NOT NULL OR sb.updated_at <= DATE_SUB(NOW(3), INTERVAL ? SECOND))
          ORDER BY sb.expires_at ASC, sb.id ASC
          LIMIT 1`,
         [String(userKey), grace],
@@ -268,7 +286,7 @@ export class SandboxBindingStore {
       }
       const victim = rows[0];
       const [upd] = await conn.query(
-        'UPDATE sandbox_binding SET session_id = ?, updated_at = NOW(3) WHERE id = ? AND updated_at = ?',
+        'UPDATE sandbox_binding SET session_id = ?, idle_marked_at = NULL, updated_at = NOW(3) WHERE id = ? AND updated_at = ?',
         [String(newSessionId), victim.id, victim.updated_at],
       );
       if (Number(upd?.affectedRows ?? 0) !== 1) {

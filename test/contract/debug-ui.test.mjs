@@ -15,7 +15,7 @@ import OafServerService from '../../packages/oaf-server/lib/index.js';
 function createMountedServer({ aguiEnabled = false, pool = null, sandboxWorld = null, workspaceDir = null } = {}) {
   const prevAgui = process.env.AGENT_AGUI_ENABLED;
   if (aguiEnabled) process.env.AGENT_AGUI_ENABLED = 'true';
-  else delete process.env.AGENT_AGUI_ENABLED;
+  else process.env.AGENT_AGUI_ENABLED = 'false';
 
   const exact = new Map();
   const prefixes = new Map();

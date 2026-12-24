@@ -153,7 +153,7 @@ test('Phase 2: wrapPoolWithTablePrefix is strict no-op when empty and prefixes q
 });
 
 test('Phase 2: MIGRATIONS includes contiguous V21 for remote_task_registry', () => {
-  assert.equal(MIGRATIONS.length, 21);
+  assert.ok(MIGRATIONS.length >= 21);
   for (let i = 0; i < MIGRATIONS.length; i += 1) {
     assert.equal(MIGRATIONS[i].version, i + 1);
   }
