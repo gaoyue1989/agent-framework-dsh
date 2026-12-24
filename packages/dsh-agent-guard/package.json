@@ -1,0 +1,19 @@
+{
+  "name": "@oaf/dsh-agent-guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable dsh Cordis plugin for agent-loop guards (LoopGuard, hard-stop tool_choice=none, per-turn tool filters, MissingToolGuard)",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./loop-guard": "./lib/loop-guard.js",
+    "./missing-tool-guard": "./lib/missing-tool-guard.js",
+    "./guard-judge-client": "./lib/guard-judge-client.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "~3.20.1"
+  }
+}
