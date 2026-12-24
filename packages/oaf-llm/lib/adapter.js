@@ -10,7 +10,16 @@
  */
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { LlmAdapter, LlmError, assertUsableApiKey, resolveRetryPolicy } from '@deepseek-ai/dsh-llm';
+import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm';
+
+/** Validate that a non-empty API key is safe to embed in an HTTP Authorization header. */
+function assertUsableApiKey(raw, scope, label) {
+  const key = String(raw ?? '').trim();
+  if (!key || /[^\x21-\x7e]/.test(key)) {
+    throw new LlmError(`${scope}: invalid ${label} (must contain only printable ASCII characters)`, 'INVALID_CREDENTIAL');
+  }
+  return key;
+}
 import { structuredOutputFlags } from '@oaf/oaf-contract/structured-output';
 import { AF_USER_AGENT, OpenAiChunkAssembler, buildChatRequest, buildChatUrl, convertMessages, failureForResponse, sseDataEvents } from './openai-wire.js';
 
