@@ -1,0 +1,17 @@
+{
+  "name": "@oaf/dsh-exec-host-opensandbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable dsh ExecHost Cordis plugin for OpenSandbox remote execution and workspace filesystem isolation",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./opensandbox-client": "./lib/opensandbox-client.js",
+    "./sandbox-world": "./lib/sandbox-world.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/schemastery": "~3.20.1"
+  }
+}
