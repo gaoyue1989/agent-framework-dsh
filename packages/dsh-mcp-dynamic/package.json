@@ -1,0 +1,18 @@
+{
+  "name": "@oaf/dsh-mcp-dynamic",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable dsh MCP plugin for per-request dynamic header forwarding, Streamable HTTP compat fetch, and TTL/ETag dynamic connector catalogs",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./mcp-headers": "./lib/mcp-headers.js",
+    "./mcp-fetch-compat": "./lib/mcp-fetch-compat.js",
+    "./dynamic-connectors": "./lib/dynamic-connectors.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/schemastery": "~3.20.1"
+  }
+}
