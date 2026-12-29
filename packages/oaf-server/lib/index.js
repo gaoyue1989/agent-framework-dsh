@@ -1976,8 +1976,9 @@ class OafServerService extends Service {
     ];
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
     // P0 下沉：存在 dsh-otel 且配置了 OTLP 端点时，把 MetricsRegistry 指标事件透传到 dsh-otel
-    if (this.metricsRegistry && this.ctx?.otel) {
-      const disposeOtel = this.metricsRegistry.attachOtelBridge(this.ctx.otel, {
+    const otel = typeof this.ctx?.get === 'function' ? this.ctx.get('otel') : this.ctx?.otel;
+    if (this.metricsRegistry && otel) {
+      const disposeOtel = this.metricsRegistry.attachOtelBridge(otel, {
         scopeName: this.config?.slug || 'oaf-server',
         scopeVersion: this.config?.version || '1.0.0',
       });
@@ -2557,7 +2558,8 @@ class OafServerService extends Service {
   onLlmStream(options, next) {
     const rt = options?.sessionId ? this.runtimes.get(String(options.sessionId)) : undefined;
     if (!rt || !rt.turnOpen || this.projectedRequests.has(options)) return next(options);
-    const hardStopped = Boolean(rt.loopGuardHardStopped || this.ctx?.agentGuard?.isHardStopped?.(rt.sessionId));
+    const agentGuard = typeof this.ctx?.get === 'function' ? this.ctx.get('agentGuard') : this.ctx?.agentGuard;
+    const hardStopped = Boolean(rt.loopGuardHardStopped || agentGuard?.isHardStopped?.(rt.sessionId));
     const tools = hardStopped
       ? []
       : visibleToolSchemas(options.tools ?? [], {
@@ -2567,8 +2569,8 @@ class OafServerService extends Service {
         });
     rt.lastAvailableTools = tools.map((t) => (t.description ? `${t.name}: ${t.description}` : t.name));
     let systemText = this.systemPromptFor(rt, tools);
-    if (this.ctx?.agentGuard?.applyToLlmRequest) {
-      const guarded = this.ctx.agentGuard.applyToLlmRequest(rt.sessionId, { systemText, tools });
+    if (agentGuard?.applyToLlmRequest) {
+      const guarded = agentGuard.applyToLlmRequest(rt.sessionId, { systemText, tools });
       systemText = guarded.systemText;
     }
     const projected = projectRequest(options, {
