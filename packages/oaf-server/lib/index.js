@@ -3974,6 +3974,7 @@ class OafServerService extends Service {
     // 统一分发：URI 含 ; 被拒（Spring 防火墙，不进任何 handler）；handler 抛错走统一错误信封
     // methods：映射存在但方法不支持 → 500 internal_error（AF 无专门处理）；HEAD 视同 GET
     const register = (route) => this.ctx.effect(() => web.register({
+      auth: 'anonymous',
       ...route,
       handler: (req, res) => this.dispatch(() => this.guardMethod(route, req, res), req, res),
     }));
@@ -5532,7 +5533,8 @@ class OafServerService extends Service {
   /** 注册表里的工具名（工具服务未就绪时为空）。 */
   registryToolNames() {
     try {
-      return (this.ctx.tools.schemas() ?? []).map((s) => s.name);
+      const list = typeof this.ctx.tools.getAll === 'function' ? this.ctx.tools.getAll() : this.ctx.tools.schemas?.();
+      return (list ?? []).map((s) => s.name);
     } catch {
       return [];
     }
@@ -5564,7 +5566,8 @@ class OafServerService extends Service {
     const registryNames = this.registryToolNames();
     const schemas = new Map();
     try {
-      for (const schema of this.ctx.tools.schemas() ?? []) schemas.set(schema.name, schema);
+      const list = typeof this.ctx.tools.getAll === 'function' ? this.ctx.tools.getAll() : this.ctx.tools.schemas?.();
+      for (const schema of list ?? []) schemas.set(schema.name, schema);
     } catch { /* 注册表不可用时描述留空 */ }
     const whitelist = toolsParam == null || toolsParam.trim() === '' ? null
       : resolveToolWhitelist(toolsParam.split(',').map((t) => t.trim()).filter(Boolean), registryNames.filter(isBusinessTool));
