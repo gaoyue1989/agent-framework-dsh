@@ -24,9 +24,7 @@ export * from './guard-judge-client.js';
 export const name = 'agent-guard';
 
 export class AgentGuardService extends Service {
-  static inject = {
-    tools: { required: false },
-  };
+  static inject = ['tools'];
 
   static Config = z.object({
     enabled: z.boolean().default(true),

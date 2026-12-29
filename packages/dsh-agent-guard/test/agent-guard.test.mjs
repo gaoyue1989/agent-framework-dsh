@@ -22,6 +22,7 @@ describe('@oaf/dsh-agent-guard', () => {
     const fork = ctx.plugin(AgentGuardService);
     await new Promise((r) => setImmediate(r));
 
+    assert.deepEqual(AgentGuardService.inject, ['tools']);
     assert.ok(ctx.agentGuard instanceof AgentGuardService);
     assert.equal(guardCallbacks.length, 1);
 

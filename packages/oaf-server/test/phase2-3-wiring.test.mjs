@@ -287,7 +287,8 @@ test('Phase 2: handleConfirmSync and handleConfirmStream forward remote confirms
 });
 
 test('Phase 2: MetricsRegistry wiring (tool post-hook, recordLlmCall, active turns) & Actuator server lifecycle', async () => {
-  const fakePool = { async query() { return [[], []]; } };
+  const recordedQueries = [];
+  const fakePool = { async query(sql, params) { recordedQueries.push({ sql, params }); return [[], []]; } };
   const { svc } = createMountedTestService({ pool: fakePool });
   svc.eventStore = { async finishTurn() {} };
   svc.archive = { async archiveTurnStopped() {} };
@@ -303,7 +304,10 @@ test('Phase 2: MetricsRegistry wiring (tool post-hook, recordLlmCall, active tur
 
   // 2. recordLlmCall increments oaf_llm_calls_total
   const rt = { sessionId: 's-metrics', callIndex: 0, llmCallIds: [], turnOpen: true, writers: new Set(), callNodes: new Map() };
-  svc.recordLlmCall(rt, { model: 'deepseek-chat', tools: [], messages: [] });
+  svc.recordLlmCall(rt, { model: 'deepseek-chat', tools: [{ name: 'mcp__bench__bench_echo', description: 'echo' }], messages: [] });
+  const insertCall = recordedQueries.find((q) => q.sql.includes('INSERT INTO llm_call'));
+  assert.ok(insertCall);
+  assert.deepEqual(JSON.parse(insertCall.params[3]).tools, ['mcp__bench__bench_echo']);
 
   // 3. Active turns gauge
   svc.metricsRegistry.incActiveTurns();

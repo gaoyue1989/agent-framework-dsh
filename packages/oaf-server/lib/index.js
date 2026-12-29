@@ -2687,7 +2687,7 @@ class OafServerService extends Service {
     const systemText = preset ? presetLoggedSystemText : loggedSystemText;
     const request = {
       model,
-      tools: (options.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? '' })),
+      tools: (options.tools ?? []).map((t) => t.name),
       messages: simpleMessages(options.messages).map((m) => (m.role === 'SYSTEM' ? { ...m, content: systemText(m.content) } : m)),
     };
     const response = usage ? { duration_ms: durationMs, usage } : null;
