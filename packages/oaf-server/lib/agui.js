@@ -395,3 +395,19 @@ export function resolveForwardedList(forwardedProps, key, fallback) {
   }
   return Array.isArray(fallback) ? fallback.filter((x) => x != null).map(String) : null;
 }
+
+/**
+ * 解析 AG-UI 的 tools 字段（AF AguiRunController.resolveTools 92d9052a）：
+ * - forwardedProps 显式包含 tools 时，按字符串白名单解析（允许 [] 清空业务工具，null 表示不限）；
+ * - 否则回退顶层 body.tools：空数组 [] 或包含客户端 Tool schema 对象（非字符串元素）均视为
+ *   AG-UI 协议字段而非服务端白名单，返回 null（不限制）；
+ * - 仅当顶层 body.tools 为非空纯字符串数组时作为工具白名单。
+ */
+export function resolveAguiTools(forwardedProps, fallbackTools) {
+  if (forwardedProps && typeof forwardedProps === 'object' && Object.prototype.hasOwnProperty.call(forwardedProps, 'tools')) {
+    return resolveForwardedList(forwardedProps, 'tools', null);
+  }
+  if (!Array.isArray(fallbackTools) || fallbackTools.length === 0) return null;
+  if (!fallbackTools.every((item) => typeof item === 'string')) return null;
+  return fallbackTools;
+}

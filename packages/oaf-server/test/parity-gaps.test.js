@@ -526,12 +526,12 @@ test('5. Agent Protocol /tasks/{id}: 404 on missing GET/cancel and POST /tasks/{
 
   const authHeaders = { 'x-agent-protocol-token': 'secret-token' };
 
-  // Missing GET /tasks/{id} -> 404
+  // Missing GET /tasks/{id} -> 200 { error: 'task not found: ...' } (Agent Protocol SDK contract)
   {
     const { req, res, json } = makeReqRes('/tasks/missing-id', { headers: authHeaders });
     await svc.handleProtocolTasks(req, res);
-    assert.equal(res.statusCode, 404);
-    assert.equal(json().error, 'not_found');
+    assert.equal(res.statusCode, 200);
+    assert.equal(json().error, 'task not found: missing-id');
   }
 
   // Missing POST /tasks/{id}/cancel -> 404

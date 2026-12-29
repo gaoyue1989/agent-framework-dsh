@@ -26,11 +26,13 @@ test('parseUserHeaderRule：两节映射与 on-missing；空节 / 非法形态 �
     headers: { 'X-User-Id': 'userId', Authorization: 'reqHeader:authorization' },
     arguments: { taskId: 'reqHeader:taskid' },
     denyOnMissing: false,
+    redactTraceArguments: false,
   });
-  // 默认 deny
-  assert.deepEqual(parseUserHeaderRule({ headers: { A: 'userId' } }), { headers: { A: 'userId' }, arguments: {}, denyOnMissing: true });
+  // 默认 deny & redactTraceArguments=false
+  assert.deepEqual(parseUserHeaderRule({ headers: { A: 'userId' } }),
+    { headers: { A: 'userId' }, arguments: {}, denyOnMissing: true, redactTraceArguments: false });
   assert.deepEqual(parseUserHeaderRule({ arguments: { a: 'reqHeader:x' }, 'on-missing': 'deny' }),
-    { headers: {}, arguments: { a: 'reqHeader:x' }, denyOnMissing: true });
+    { headers: {}, arguments: { a: 'reqHeader:x' }, denyOnMissing: true, redactTraceArguments: false });
   // 无有效节 → null；非对象 → null；非法取值源（非 userId 且非 reqHeader:）剔除
   assert.equal(parseUserHeaderRule(null), null);
   assert.equal(parseUserHeaderRule({}), null);

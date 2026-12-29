@@ -68,10 +68,20 @@ export function parseUserHeaderRule(uh) {
   const argumentsMap = parseSection(uh.arguments);
   if (Object.keys(headers).length === 0 && Object.keys(argumentsMap).length === 0) return null;
   const onMissing = String(uh['on-missing'] ?? uh.onMissing ?? 'deny').trim().toLowerCase();
+  const rawRedact = Object.prototype.hasOwnProperty.call(uh, 'redact-trace-arguments')
+    ? uh['redact-trace-arguments']
+    : uh.redactTraceArguments;
+  let redactTraceArguments = false;
+  if (typeof rawRedact === 'boolean') {
+    redactTraceArguments = rawRedact;
+  } else if (rawRedact != null) {
+    console.warn(`[mcp-headers] invalid userHeaders.redact-trace-arguments value (${String(rawRedact)}); expected boolean, falling back to false`);
+  }
   return {
     headers,
     arguments: argumentsMap,
     denyOnMissing: onMissing !== 'passthrough',
+    redactTraceArguments,
   };
 }
 
@@ -201,4 +211,25 @@ export function outboundMeta(meta) {
     if (!String(k).startsWith('reqHeader:')) filtered[k] = meta[k];
   }
   return filtered;
+}
+
+/**
+ * 脱敏追踪用工具入参（AF UserScopedMcpClientWrapper.redactArgumentsForTracing be85896e）：
+ * 仅当 redactTraceArguments === true 且存在注入键时返回浅拷贝并将注入键替换为 '[REDACTED]'；
+ * 否则原引用透传（零拷贝，不影响实际发送给下游 MCP server 的 outboundArguments）。
+ */
+export function redactArgumentsForTracing(outboundArguments, injectedKeys, redactTraceArguments) {
+  if (!redactTraceArguments || outboundArguments == null || typeof outboundArguments !== 'object') {
+    return outboundArguments;
+  }
+  const keys = injectedKeys instanceof Set ? [...injectedKeys] : (Array.isArray(injectedKeys) ? injectedKeys : []);
+  if (keys.length === 0) return outboundArguments;
+  let copy = null;
+  for (const k of keys) {
+    if (Object.prototype.hasOwnProperty.call(outboundArguments, k)) {
+      if (copy == null) copy = { ...outboundArguments };
+      copy[k] = '[REDACTED]';
+    }
+  }
+  return copy != null ? copy : outboundArguments;
 }

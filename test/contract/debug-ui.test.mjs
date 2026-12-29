@@ -12,10 +12,13 @@ import os from 'node:os';
 import path from 'node:path';
 import OafServerService from '../../packages/oaf-server/lib/index.js';
 
-function createMountedServer({ aguiEnabled = false, pool = null, sandboxWorld = null, workspaceDir = null } = {}) {
+function createMountedServer({ aguiEnabled = false, debugAguiEnabled = false, pool = null, sandboxWorld = null, workspaceDir = null } = {}) {
   const prevAgui = process.env.AGENT_AGUI_ENABLED;
+  const prevDebugAgui = process.env.AGENT_DEBUG_AGUI_ENABLED;
   if (aguiEnabled) process.env.AGENT_AGUI_ENABLED = 'true';
   else process.env.AGENT_AGUI_ENABLED = 'false';
+  if (debugAguiEnabled) process.env.AGENT_DEBUG_AGUI_ENABLED = 'true';
+  else process.env.AGENT_DEBUG_AGUI_ENABLED = 'false';
 
   const exact = new Map();
   const prefixes = new Map();
@@ -76,6 +79,8 @@ function createMountedServer({ aguiEnabled = false, pool = null, sandboxWorld = 
 
   if (prevAgui === undefined) delete process.env.AGENT_AGUI_ENABLED;
   else process.env.AGENT_AGUI_ENABLED = prevAgui;
+  if (prevDebugAgui === undefined) delete process.env.AGENT_DEBUG_AGUI_ENABLED;
+  else process.env.AGENT_DEBUG_AGUI_ENABLED = prevDebugAgui;
 
   const match = (pathname) => {
     if (exact.has(pathname)) return exact.get(pathname);
@@ -159,14 +164,14 @@ test('GET /monitor 与 /monitor/*：重定向校验 safeLocationPrefix，静态�
   assert.equal(trav.status, 404);
 });
 
-test('GET /debug-agui 与 /debug-agui/*：受 AGENT_AGUI_ENABLED=true 门控，启用后提供入口页与 assets', async () => {
-  // 默认关闭 → 404
-  const disabled = createMountedServer({ aguiEnabled: false });
-  assert.equal((await disabled.invoke('/debug-agui')).status, 404);
-  assert.equal((await disabled.invoke('/debug-agui/')).status, 404);
+test('GET /debug-agui 与 /debug-agui/*：独立受 AGENT_DEBUG_AGUI_ENABLED=true 门控，启用后提供入口页与 assets', async () => {
+  // 即使 AG-UI 开启，AGENT_DEBUG_AGUI_ENABLED 默认关闭 → 404（Issue #12）
+  const aguiOnly = createMountedServer({ aguiEnabled: true, debugAguiEnabled: false });
+  assert.equal((await aguiOnly.invoke('/debug-agui')).status, 404);
+  assert.equal((await aguiOnly.invoke('/debug-agui/')).status, 404);
 
-  // 启用 → 302 + 200 HTML + assets
-  const { invoke } = createMountedServer({ aguiEnabled: true });
+  // 启用 AGENT_DEBUG_AGUI_ENABLED → 302 + 200 HTML + assets
+  const { invoke } = createMountedServer({ aguiEnabled: true, debugAguiEnabled: true });
 
   const withPrefix = await invoke('/debug-agui', { headers: { 'X-Forwarded-Prefix': '/agent/e2e-x' } });
   assert.equal(withPrefix.status, 302);

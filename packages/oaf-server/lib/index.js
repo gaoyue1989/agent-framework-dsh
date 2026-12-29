@@ -34,7 +34,7 @@ import {
 import { PLACEHOLDER_USER, isOwner, isReservedSessionId, normalizeRequester, ownedBy } from '@oaf/oaf-contract/identity';
 import { formatUtcDateTime, utcDateTimeToMs } from '@oaf/oaf-contract/time';
 import { evaluateSingleByteRange, isInlinePreviewable, javaUrlEncode, needsCspSandbox } from '@oaf/oaf-contract/file-download';
-import { captureChatHeaders, injectToolArguments, outboundMeta, resolveInjectedHeaders } from '@oaf/oaf-loader/mcp-headers';
+import { captureChatHeaders, injectToolArguments, outboundMeta, redactArgumentsForTracing, resolveInjectedHeaders } from '@oaf/oaf-loader/mcp-headers';
 import { directMcpToolCall, formatReloadResult, formatReloadStatus, parseReloadRequest } from '@oaf/oaf-loader';
 import { buildChatUrl } from '@oaf/oaf-llm/openai-wire';
 import { managedRouteFromConfig } from '@oaf/oaf-llm';
@@ -126,8 +126,9 @@ import { deriveStatus, isTerminalType, probeTurn } from './status.js';
 import { tailStream } from './tailer.js';
 import {
   createAguiCodec, createAguiTailRenderer, customFrame, extractLatestUserText,
-  isAguiEnabled, resolveForwardedList, resolveForwardedString, runErrorFrame,
-  runFinishedFrame, runStartedFrame, translateResumes,
+  isAguiEnabled, isDebugAguiEnabled, resolveAguiTools, resolveForwardedList,
+  resolveForwardedString, runErrorFrame, runFinishedFrame, runStartedFrame,
+  translateResumes,
 } from './agui.js';
 import {
   PROTOCOL_TOKEN_HEADER,
@@ -2320,6 +2321,26 @@ class OafServerService extends Service {
     return hidden;
   }
 
+  /** 生效的禁用工具集合：package deniedTools ∪ (!AGENT_WEB_SEARCH_ENABLED ? ['web_search'] : [])（AF HarnessAgentFactory 690c2b89）。 */
+  effectiveDeniedTools() {
+    const denied = new Set();
+    for (const t of this.ctx?.oafLoader?.deniedTools ?? []) {
+      const name = String(t ?? '').trim();
+      if (name) denied.add(name);
+    }
+    const webSearchEnabled = this.harnessConfig?.webSearch?.enabled ?? false;
+    if (!webSearchEnabled) denied.add('web_search');
+    return denied;
+  }
+
+  /** 判断工具（全名或 MCP 裸名）是否被 effectiveDeniedTools 禁用。 */
+  isToolDenied(name, denied = this.effectiveDeniedTools()) {
+    if (!denied || denied.size === 0) return false;
+    if (denied.has(name)) return true;
+    const parts = this.splitMcpName(name);
+    return Boolean(parts && denied.has(parts.raw));
+  }
+
   /** 结果直返工具的全名集合（AF config.yaml `direct_return.tools` 按远端裸名声明 → mcp__{server}__{tool}）。 */
   directReturnTools() {
     const names = new Set();
@@ -2493,7 +2514,11 @@ class OafServerService extends Service {
         throw new Error(`Error: ${err?.message ?? err}`);
       }
       const toolSchema = loader.schemaLookup?.(name) ?? null;
-      const { outbound } = injectToolArguments(rule, exec.arguments, mcpMeta, toolSchema);
+      const { outbound, injectedKeys } = injectToolArguments(rule, exec.arguments, mcpMeta, toolSchema);
+      if (this.traceOn && injectedKeys.length > 0) {
+        const tracedArgs = redactArgumentsForTracing(outbound, injectedKeys, rule.redactTraceArguments);
+        console.info(`[oaf-trace] mcp tools/call ${serverName}.${raw} args=${JSON.stringify(tracedArgs)}`);
+      }
       const result = await directMcpToolCall(meta.url, raw, outbound, {
         dynamicHeaders: resolved,
         staticHeaders: meta.staticHeaders ?? {},
@@ -2530,8 +2555,8 @@ class OafServerService extends Service {
       rt.turnState?.deniedCalls.add(String(exec.callId));
       return `tool '${name}' is not in this turn's allowed tools list; the call was not executed.`;
     }
-    // AF 里没注册的工具（app_only / ActiveMCP 关闭 / dsh 原生工具 / 裸名别名）：被模型点到时按未知工具回错
-    if (this.hiddenToolNames().has(name)) return `Tool not found: ${name}`;
+    // AF 里没注册的工具（app_only / ActiveMCP 关闭 / deniedTools / web_search 关闭 / dsh 原生工具）：被模型点到时按未知工具回错
+    if (this.hiddenToolNames().has(name) || this.isToolDenied(name)) return `Tool not found: ${name}`;
     if (name === 'agent_spawn' && extractRemoteSubagents(this.ctx.oafLoader?.frontmatter).length > 0) {
       return undefined;
     }
@@ -2560,12 +2585,18 @@ class OafServerService extends Service {
     if (!rt || !rt.turnOpen || this.projectedRequests.has(options)) return next(options);
     const agentGuard = typeof this.ctx?.get === 'function' ? this.ctx.get('agentGuard') : this.ctx?.agentGuard;
     const hardStopped = Boolean(rt.loopGuardHardStopped || agentGuard?.isHardStopped?.(rt.sessionId));
+    const denied = this.effectiveDeniedTools();
+    const hidden = new Set(this.hiddenToolNames());
+    for (const t of options.tools ?? []) {
+      const tName = typeof t === 'string' ? t : t?.name;
+      if (tName && this.isToolDenied(tName, denied)) hidden.add(tName);
+    }
     const tools = hardStopped
       ? []
       : visibleToolSchemas(options.tools ?? [], {
           whitelist: rt.turnWhitelist,
-          hidden: this.hiddenToolNames(),
-          builtInVisible: (name) => this.memoryEnabled() || !name.startsWith('memory_'),
+          hidden,
+          builtInVisible: (name) => !denied.has(name) && (this.memoryEnabled() || !name.startsWith('memory_')),
         });
     rt.lastAvailableTools = tools.map((t) => (t.description ? `${t.name}: ${t.description}` : t.name));
     let systemText = this.systemPromptFor(rt, tools);
@@ -3039,12 +3070,12 @@ class OafServerService extends Service {
     await this.intent.clear(rt.sessionId, rt.turnId);
     await this.lease.release(rt.sessionId, rt.leaseToken);
     rt.leaseToken = null;
+    // T2 续期通道（对位 AF TurnFinalizer：先终刷 renew + touch 再关 SSE 流，保证客户端收到 EOF 时 renew 已落库）
+    await this.sandboxWorld?.manager.flushOnTurnEnd(sbxSid).catch(() => {});
     for (const w of writers) {
       w.end();
       rt.writers.delete(w);
     }
-    // T2 续期通道（对位 AF TurnFinalizer postCloseCleanup：关流后终刷 renew + touch；renew 404 → 懒剔除释放配额）
-    await this.sandboxWorld?.manager.flushOnTurnEnd(sbxSid).catch(() => {});
     // Missing-Tool Guard（AF ceb59ad4）：启用时异步判别（shadow 模式 fire-and-forget，禁用时零开销）
     if (this.missingToolGuard?.resolvedMode?.() !== 'off' && this.missingToolGuard?.config?.enabled) {
       const guardPayload = {
@@ -4080,10 +4111,14 @@ class OafServerService extends Service {
     // MCP Apps：卡片工具代理（H8 ask 拦截 / M4 app_only 经代理可调）+ 资源占位
     register({ kind: 'prefix', path: '/mcp', methods: ['GET', 'POST'], handler: (req, res) => this.handleMcpProxy(req, res) });
 
-    // AG-UI 协议面（AF AguiRunController + DebugAguiController，受 AGENT_AGUI_ENABLED=true 门控；默认关闭返回 404，SKL-L2）
+    // AG-UI 协议面（AF AguiRunController，受 AGENT_AGUI_ENABLED 门控；默认开启，显式 false 返回 404）
     if (isAguiEnabled()) {
       register({ kind: 'exact', path: '/agui/runs', methods: ['POST'], handler: (req, res) => this.handleAguiRuns(req, res) });
       register({ kind: 'prefix', path: '/agui/threads', methods: ['GET'], handler: (req, res) => this.handleAguiThreads(req, res) });
+    }
+
+    // AG-UI 调试页（AF DebugAguiController 92d9052a，独立受 AGENT_DEBUG_AGUI_ENABLED 门控；默认关闭返回 404）
+    if (isDebugAguiEnabled()) {
       register({ kind: 'exact', path: '/debug-agui', methods: ['GET'], handler: (req, res) => this.handleStaticRedirect(req, res, '/debug-agui') });
       register({ kind: 'prefix', path: '/debug-agui', methods: ['GET'], handler: (req, res) => this.handleStaticAsset(req, res, '/debug-agui', DEBUG_AGUI_STATIC_ROOT) });
     }
@@ -5566,7 +5601,8 @@ class OafServerService extends Service {
     const includeInternal = url.searchParams.get('includeInternal') === 'true';
     // ?tools= 白名单预览（裸名 / 全名），与 chat/A2A 的 tools 字段同一套归一
     const toolsParam = url.searchParams.get('tools');
-    const registryNames = this.registryToolNames();
+    const denied = this.effectiveDeniedTools();
+    const registryNames = this.registryToolNames().filter((n) => !this.isToolDenied(n, denied));
     const schemas = new Map();
     try {
       const list = typeof this.ctx.tools.getAll === 'function' ? this.ctx.tools.getAll() : this.ctx.tools.schemas?.();
@@ -5587,6 +5623,7 @@ class OafServerService extends Service {
       const dynTools = this.dynamicConnectors.getDynamicTools();
       if (dynTools.length > 0 && Array.isArray(body?.tools)) {
         for (const t of dynTools) {
+          if (this.isToolDenied(t.fullName ?? t.name, denied)) continue;
           body.tools.push({
             name: t.name,
             fullName: t.fullName,
@@ -5931,10 +5968,15 @@ class OafServerService extends Service {
     const fileIds = resolveForwardedList(body.forwardedProps, 'fileIds', body.fileIds) ?? [];
     const model = resolveForwardedString(body.forwardedProps, 'model', body.model);
     const skills = resolveForwardedList(body.forwardedProps, 'skills', body.skills);
-    const rawTools = body.forwardedProps?.tools ?? body.tools ?? null;
-    const tools = Array.isArray(rawTools)
-      ? rawTools.map((t) => (typeof t === 'string' ? t : (t && typeof t === 'object' ? String(t.name ?? '') : ''))).filter(Boolean)
-      : null;
+    const tools = resolveAguiTools(body.forwardedProps, body.tools);
+    const rawSystemPrompt = resolveForwardedString(body.forwardedProps, 'systemPrompt', body.systemPrompt);
+    const spVerdict = resolveTurnSystemPrompt(rawSystemPrompt, { enabled: this.config?.turnSystemPromptEnabled ?? false });
+    if (spVerdict.ignored) {
+      console.warn(`[agui] ignoring systemPrompt because AGENT_TURN_SYSTEM_PROMPT_ENABLED=false (threadId=${threadId})`);
+    }
+    if (!spVerdict.ok) {
+      return sendAguiError(spVerdict.error);
+    }
     const rawConnectors = body.forwardedProps?.connectors ?? body.connectors ?? null;
     if (rawConnectors != null) {
       try {
@@ -6011,6 +6053,7 @@ class OafServerService extends Service {
       sandboxPrechecked: this.sandboxWorld != null,
       tools,
       skills,
+      systemPrompt: spVerdict.value,
       forwardHeaders,
       runId,
       aguiCodec: createAguiCodec(threadId, runId),
@@ -7271,7 +7314,7 @@ class OafServerService extends Service {
 
     if (parts.length === 1 && (req.method === 'GET' || req.method === 'HEAD')) {
       const task = await this.protocolTasks.get(taskId);
-      if (!task) return sendJson(res, 404, { error: 'not_found', message: `task not found: ${taskId}` });
+      if (!task) return sendJson(res, 200, { error: `task not found: ${taskId}` });
       return sendJson(res, 200, task);
     }
 
