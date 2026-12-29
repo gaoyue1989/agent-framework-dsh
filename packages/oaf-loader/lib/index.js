@@ -712,10 +712,16 @@ class OafLoaderService extends Service {
     return true;
   }
 
+  _listTools() {
+    const tools = this.ctx?.tools;
+    if (!tools) return [];
+    return (typeof tools.getAll === 'function' ? tools.getAll() : tools.schemas?.()) ?? [];
+  }
+
   _toolCountFor(serverName) {
     try {
       const prefix = `mcp__${serverName}__`;
-      return (this.ctx.tools.schemas() ?? []).filter((s) => String(s?.name ?? '').startsWith(prefix)).length;
+      return this._listTools().filter((s) => String(s?.name ?? '').startsWith(prefix)).length;
     } catch {
       return 0;
     }
@@ -992,7 +998,7 @@ class OafLoaderService extends Service {
    */
   schemaLookup(name) {
     try {
-      const schema = (this.ctx.tools.schemas() ?? []).find((s) => s.name === name);
+      const schema = this._listTools().find((s) => s.name === name);
       return schema?.parameters ? { inputSchema: schema.parameters } : null;
     } catch {
       return null;
@@ -1009,7 +1015,7 @@ class OafLoaderService extends Service {
     this._disposeAliases();
     const failed = [];
     let names = [];
-    try { names = (this.ctx.tools.schemas() ?? []).map((s) => s.name); } catch (e) { return { registered: 0, failed: [`schemas(): ${e?.message ?? e}`] }; }
+    try { names = this._listTools().map((s) => s.name); } catch (e) { return { registered: 0, failed: [`getAll(): ${e?.message ?? e}`] }; }
     const qualified = names.filter((n) => n.startsWith('mcp__'));
     const seen = new Set();
     const disposers = [];
@@ -1051,12 +1057,11 @@ class OafLoaderService extends Service {
               return { text: JSON.stringify(result ?? {}) };
             }
             this.rawAliasBypass.add(q);
-            const result = await this.ctx.tools.execute({
-              callId: randomUUID(),
-              name: q,
-              arguments: args,
+            const batch = await this.ctx.tools.execute({
+              calls: [{ id: randomUUID(), name: q, arguments: JSON.stringify(args ?? {}) }],
               signal: new AbortController().signal,
             });
+            const result = batch?.results?.[0]?.result ?? batch;
             return { text: JSON.stringify(result ?? {}) };
           },
         }));
