@@ -1057,12 +1057,11 @@ class OafLoaderService extends Service {
               return { text: JSON.stringify(result ?? {}) };
             }
             this.rawAliasBypass.add(q);
-            const result = await this.ctx.tools.execute({
-              callId: randomUUID(),
-              name: q,
-              arguments: args,
+            const batch = await this.ctx.tools.execute({
+              calls: [{ id: randomUUID(), name: q, arguments: JSON.stringify(args ?? {}) }],
               signal: new AbortController().signal,
             });
+            const result = batch?.results?.[0]?.result ?? batch;
             return { text: JSON.stringify(result ?? {}) };
           },
         }));

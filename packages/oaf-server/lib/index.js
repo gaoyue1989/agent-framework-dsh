@@ -4101,9 +4101,12 @@ class OafServerService extends Service {
     }
 
     // 未匹配路径：AF NoResourceFoundException 的 404 信封
-    this.ctx.effect(() => web.registerFallback((req, res) => {
-      if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
-      sendNotFound(res, requestPath(req));
+    this.ctx.effect(() => web.registerFallback({
+      auth: 'anonymous',
+      handler: (req, res) => {
+        if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
+        sendNotFound(res, requestPath(req));
+      },
     }));
   }
 
@@ -7614,12 +7617,11 @@ class OafServerService extends Service {
       }
       if (isAsk) this.uiProxyBypass.add(qualified);
       try {
-        const result = await this.ctx.tools.execute({
-          callId: randomUUID(),
-          name: qualified,
-          arguments: body.arguments ?? {},
+        const batch = await this.ctx.tools.execute({
+          calls: [{ id: randomUUID(), name: qualified, arguments: JSON.stringify(body.arguments ?? {}) }],
           signal: new AbortController().signal,
         });
+        const result = batch?.results?.[0]?.result ?? batch;
         const content = Array.isArray(result?.content)
           ? result.content
           : [{ type: 'text', text: String(result?.content ?? result ?? '') }];

@@ -40,7 +40,10 @@ export const DIRECT_RETURN_PLACEHOLDER = 'Tool call completed. The result has be
 
 /** dsh 合成的运行时上下文快照消息（每会话一条、落进历史的 user 消息）。 */
 export function isRuntimeContextMessage(message) {
-  return message?.role === 'user' && textOf(message.content).startsWith('Current runtime context');
+  if (message?.role !== 'user') return false;
+  const text = textOf(message.content);
+  return text.startsWith('Current runtime context')
+    || (text.startsWith('<system-reminder>') && text.trimEnd().endsWith('</system-reminder>'));
 }
 
 /** dsh 角色名 → AF llm-calls 的大写角色名。 */

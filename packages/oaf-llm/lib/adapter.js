@@ -132,7 +132,7 @@ export class AfOpenAiAdapter extends LlmAdapter {
       if (id == null || urls.has(id)) return;
       try {
         if (!attachments) throw new Error('attachment service unavailable');
-        const image = await attachments.readImageRequest(ref, { width: ref.width, height: ref.height, maxBytes: Number.MAX_SAFE_INTEGER }, signal);
+        const image = await attachments.readImageRequest(ref, { width: ref.width, height: ref.height, maxImageBytes: Number.MAX_SAFE_INTEGER, imageTargetBytes: Number.MAX_SAFE_INTEGER }, signal);
         urls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`);
       } catch (err) {
         if (signal?.aborted) throw err;
