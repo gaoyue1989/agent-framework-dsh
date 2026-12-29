@@ -1976,8 +1976,9 @@ class OafServerService extends Service {
     ];
     this.ctx.effect(() => () => disposers.forEach((d) => d()));
     // P0 下沉：存在 dsh-otel 且配置了 OTLP 端点时，把 MetricsRegistry 指标事件透传到 dsh-otel
-    if (this.metricsRegistry && this.ctx?.otel) {
-      const disposeOtel = this.metricsRegistry.attachOtelBridge(this.ctx.otel, {
+    const otel = typeof this.ctx?.get === 'function' ? this.ctx.get('otel') : this.ctx?.otel;
+    if (this.metricsRegistry && otel) {
+      const disposeOtel = this.metricsRegistry.attachOtelBridge(otel, {
         scopeName: this.config?.slug || 'oaf-server',
         scopeVersion: this.config?.version || '1.0.0',
       });
@@ -2557,7 +2558,8 @@ class OafServerService extends Service {
   onLlmStream(options, next) {
     const rt = options?.sessionId ? this.runtimes.get(String(options.sessionId)) : undefined;
     if (!rt || !rt.turnOpen || this.projectedRequests.has(options)) return next(options);
-    const hardStopped = Boolean(rt.loopGuardHardStopped || this.ctx?.agentGuard?.isHardStopped?.(rt.sessionId));
+    const agentGuard = typeof this.ctx?.get === 'function' ? this.ctx.get('agentGuard') : this.ctx?.agentGuard;
+    const hardStopped = Boolean(rt.loopGuardHardStopped || agentGuard?.isHardStopped?.(rt.sessionId));
     const tools = hardStopped
       ? []
       : visibleToolSchemas(options.tools ?? [], {
@@ -2567,8 +2569,8 @@ class OafServerService extends Service {
         });
     rt.lastAvailableTools = tools.map((t) => (t.description ? `${t.name}: ${t.description}` : t.name));
     let systemText = this.systemPromptFor(rt, tools);
-    if (this.ctx?.agentGuard?.applyToLlmRequest) {
-      const guarded = this.ctx.agentGuard.applyToLlmRequest(rt.sessionId, { systemText, tools });
+    if (agentGuard?.applyToLlmRequest) {
+      const guarded = agentGuard.applyToLlmRequest(rt.sessionId, { systemText, tools });
       systemText = guarded.systemText;
     }
     const projected = projectRequest(options, {
@@ -2687,7 +2689,7 @@ class OafServerService extends Service {
     const systemText = preset ? presetLoggedSystemText : loggedSystemText;
     const request = {
       model,
-      tools: (options.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? '' })),
+      tools: (options.tools ?? []).map((t) => t.name),
       messages: simpleMessages(options.messages).map((m) => (m.role === 'SYSTEM' ? { ...m, content: systemText(m.content) } : m)),
     };
     const response = usage ? { duration_ms: durationMs, usage } : null;
@@ -3972,6 +3974,7 @@ class OafServerService extends Service {
     // 统一分发：URI 含 ; 被拒（Spring 防火墙，不进任何 handler）；handler 抛错走统一错误信封
     // methods：映射存在但方法不支持 → 500 internal_error（AF 无专门处理）；HEAD 视同 GET
     const register = (route) => this.ctx.effect(() => web.register({
+      auth: 'anonymous',
       ...route,
       handler: (req, res) => this.dispatch(() => this.guardMethod(route, req, res), req, res),
     }));
@@ -4098,9 +4101,12 @@ class OafServerService extends Service {
     }
 
     // 未匹配路径：AF NoResourceFoundException 的 404 信封
-    this.ctx.effect(() => web.registerFallback((req, res) => {
-      if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
-      sendNotFound(res, requestPath(req));
+    this.ctx.effect(() => web.registerFallback({
+      auth: 'anonymous',
+      handler: (req, res) => {
+        if (requestPath(req).includes(';')) return sendSpringNotFound(res, requestPath(req));
+        sendNotFound(res, requestPath(req));
+      },
     }));
   }
 
@@ -5530,7 +5536,8 @@ class OafServerService extends Service {
   /** 注册表里的工具名（工具服务未就绪时为空）。 */
   registryToolNames() {
     try {
-      return (this.ctx.tools.schemas() ?? []).map((s) => s.name);
+      const list = typeof this.ctx.tools.getAll === 'function' ? this.ctx.tools.getAll() : this.ctx.tools.schemas?.();
+      return (list ?? []).map((s) => s.name);
     } catch {
       return [];
     }
@@ -5562,7 +5569,8 @@ class OafServerService extends Service {
     const registryNames = this.registryToolNames();
     const schemas = new Map();
     try {
-      for (const schema of this.ctx.tools.schemas() ?? []) schemas.set(schema.name, schema);
+      const list = typeof this.ctx.tools.getAll === 'function' ? this.ctx.tools.getAll() : this.ctx.tools.schemas?.();
+      for (const schema of list ?? []) schemas.set(schema.name, schema);
     } catch { /* 注册表不可用时描述留空 */ }
     const whitelist = toolsParam == null || toolsParam.trim() === '' ? null
       : resolveToolWhitelist(toolsParam.split(',').map((t) => t.trim()).filter(Boolean), registryNames.filter(isBusinessTool));
@@ -7609,12 +7617,11 @@ class OafServerService extends Service {
       }
       if (isAsk) this.uiProxyBypass.add(qualified);
       try {
-        const result = await this.ctx.tools.execute({
-          callId: randomUUID(),
-          name: qualified,
-          arguments: body.arguments ?? {},
+        const batch = await this.ctx.tools.execute({
+          calls: [{ id: randomUUID(), name: qualified, arguments: JSON.stringify(body.arguments ?? {}) }],
           signal: new AbortController().signal,
         });
+        const result = batch?.results?.[0]?.result ?? batch;
         const content = Array.isArray(result?.content)
           ? result.content
           : [{ type: 'text', text: String(result?.content ?? result ?? '') }];

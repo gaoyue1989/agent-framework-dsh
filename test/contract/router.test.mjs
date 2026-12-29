@@ -19,7 +19,7 @@ function createMountedServer() {
       return () => table.delete(route.path);
     },
     registerFallback(fn) {
-      fallback = fn;
+      fallback = typeof fn === 'function' ? fn : fn.handler;
       return () => { fallback = null; };
     },
   };

@@ -38,3 +38,8 @@ test('fileStorageRoot: prefers FILE_STORAGE_LOCAL_DIR over OAF_FILES_DIR and fal
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('OafToolsService: inject declares only required tools service', async () => {
+  const mod = await import('../lib/index.js');
+  assert.deepEqual(mod.default.inject, ['tools']);
+});

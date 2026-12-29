@@ -338,7 +338,7 @@ test('路由层：各顶级路径带方法白名单（映射存在但方法不�
     effect: (fn) => { fn(); return () => {}; },
     webServer: {
       register(route) { routes.set(`${route.kind}:${route.path}`, route); return () => {}; },
-      registerFallback(fn) { fallback = fn; },
+      registerFallback(fn) { fallback = typeof fn === 'function' ? fn : fn.handler; },
     },
   };
   const hit = [];
